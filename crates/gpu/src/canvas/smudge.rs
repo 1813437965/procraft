@@ -301,7 +301,7 @@ impl WindowBack {
     /// `row` bytes a row), its uniform in `params` (bound from `uniforms`, the buffer they go in):
     /// false, drawing nothing, where `into` can't be drawn into.
     #[allow(clippy::too_many_arguments)]
-    fn draw(
+    pub(super) fn draw(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
@@ -556,7 +556,7 @@ fn laid_bytes(reach: IRect) -> u64 {
 }
 
 /// Where `r` (within the window over `reach`) starts in the window's buffers, bytes.
-fn in_window(reach: IRect, r: IRect) -> u64 {
+pub(super) fn in_window(reach: IRect, r: IRect) -> u64 {
     u64::from(row_bytes(reach.width())) * u64::from(r.y0.abs_diff(reach.y0)) + 4 * u64::from(r.x0.abs_diff(reach.x0))
 }
 
@@ -661,7 +661,7 @@ pub(super) fn tile_rect((x, y): (u32, u32), side: u32) -> IRect {
 }
 
 /// A buffer for a window.
-fn window_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+pub(super) fn window_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size,
@@ -671,7 +671,7 @@ fn window_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer 
 }
 
 /// A copy from or into a window buffer of rows `row` bytes apart, starting `offset` bytes in.
-fn in_buffer(buffer: &wgpu::Buffer, offset: u64, row: u32, rows: u32) -> wgpu::TexelCopyBufferInfo<'_> {
+pub(super) fn in_buffer(buffer: &wgpu::Buffer, offset: u64, row: u32, rows: u32) -> wgpu::TexelCopyBufferInfo<'_> {
     wgpu::TexelCopyBufferInfo {
         buffer,
         layout: wgpu::TexelCopyBufferLayout { offset, bytes_per_row: Some(row), rows_per_image: Some(rows.max(1)) },

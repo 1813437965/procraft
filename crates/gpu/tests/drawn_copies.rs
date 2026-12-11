@@ -6,7 +6,7 @@ use procraft_engine::brush::Rendering;
 use procraft_engine::document::{BlendMode, Document, LayerId};
 use procraft_engine::geom::{IRect, Vec2};
 use procraft_engine::stroke::Stamp;
-use procraft_gpu::{Canvas, Gpu, StrokeStyle, StrokeTool};
+use procraft_gpu::{Canvas, Gpu, StrokeStyle, StrokeTool, WindowFault, Windows};
 
 const W: u32 = 96;
 const H: u32 = 64;
@@ -171,5 +171,99 @@ fn a_stroke_s_tip_is_saved_and_put_back_by_drawn_copies_and_lays_as_with_the_gpu
         assert!(painted > 1000, "{rendering:?}: the stroke laid {painted} pixels");
         let apart = copied.chunks(4).zip(drawn.chunks(4)).filter(|(a, b)| a != b).count();
         assert_eq!(apart, 0, "{rendering:?}: {apart} pixels drawn, not as copied");
+    }
+}
+
+/// A smudge across a red and blue edge, laid a frame at a time, its windows as `how` says (drawn
+/// back into the layer or copied back, each in a submission of its own or not; none: as the device
+/// has them): the layer before, and after.
+fn smudged(gpu: &Gpu, how: Option<(bool, bool)>) -> (Vec<u8>, Vec<u8>) {
+    let mut doc = Document::new(W, H);
+    let layer = doc.current();
+    let mut canvas = Canvas::new(gpu, &doc).unwrap();
+    if let Some((back, apart)) = how {
+        canvas.set_windows_drawn_back(back);
+        canvas.set_windows_apart(apart);
+    }
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *px = if (i as u32 % W) < W / 2 { [200, 0, 0, 255] } else { [0, 120, 255, 255] };
+    }
+    canvas.upload_layer(gpu, layer, &rgba).unwrap();
+    canvas.render(gpu, &mut doc, None);
+    let before = canvas.read_layer(gpu, layer).unwrap();
+    let stamps: Vec<Stamp> = (0..40)
+        .map(|i| Stamp {
+            time_ms: f64::from(i) * 8.0,
+            distance: i as f32 * 1.5,
+            ..Stamp::round(Vec2::new(20.0 + i as f32 * 1.5, 32.0), 9.0, 1.0)
+        })
+        .collect();
+    canvas.begin_stroke(layer, StrokeStyle::new(StrokeTool::Smudge, [0.0; 3], 1.0));
+    for lot in stamps.chunks(4) {
+        canvas.add_stamps(lot);
+        canvas.render(gpu, &mut doc, None);
+    }
+    canvas.end_stroke();
+    canvas.render(gpu, &mut doc, None);
+    assert_eq!(gpu.errors(), 0, "GPU validation errors");
+    (before, canvas.read_layer(gpu, layer).unwrap())
+}
+
+/// How many pixels of two pictures differ, and by how much a channel at most.
+fn apart(a: &[u8], b: &[u8]) -> (usize, u8) {
+    let pixels = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p != q).count();
+    (pixels, a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0))
+}
+
+/// A smudge dragged across a red and blue edge, a frame at a time, moves the paint, and the same
+/// texel for texel however its windows go: drawn back into the layer or copied back, each in a
+/// submission of its own or all in one, with the GPU's own texture copies or drawn ones (every
+/// way an OpenGL ES device takes them: a moto g56's PowerVR BXM, its copies drawn and its windows
+/// drawn back and sent apart, smudged nothing). And on a device whose windows its check finds
+/// wrong (see `window_check.rs` in the crate), the same smudge in fragment passes moves as much
+/// paint, within a step or two of 8 bits; on one whose windows are only wrong drawn back, the
+/// same texel for texel.
+#[test]
+fn a_smudge_moves_paint_the_same_however_its_windows_and_copies_go() {
+    let Ok(gpu) = Gpu::headless() else { return eprintln!("skipped: no GPU") };
+    if !gpu.computes() {
+        return eprintln!("skipped: no compute passes");
+    }
+    let backend = gpu.adapter.get_info().backend;
+    let (before, plain) = smudged(&gpu, Some((false, false)));
+    let (moved, _) = apart(&before, &plain);
+    eprintln!("{moved} pixels moved ({backend:?})");
+    assert!(moved > 800, "a smudge moved {moved} pixels");
+    for drawn in [false, true] {
+        for (back, sent_apart) in [(false, false), (true, true), (true, false), (false, true)] {
+            gpu.draw_copies(drawn);
+            let (was, after) = smudged(&gpu, Some((back, sent_apart)));
+            gpu.draw_copies(false);
+            let (unlike, _) = apart(&after, &plain);
+            let how = format!("copies drawn {drawn}, windows drawn back {back}, sent apart {sent_apart}");
+            assert_eq!(was, before, "{how}: the layer before");
+            assert_eq!(unlike, 0, "{how}: {unlike} pixels unlike the plain run's");
+        }
+    }
+    for (fault, found) in [
+        (WindowFault::ComputeIdle, Windows::Unsound),
+        (WindowFault::CopyStale, Windows::Unsound),
+        (WindowFault::BackIdle, Windows::CopiedBack),
+    ] {
+        let faulty = Gpu::headless().unwrap();
+        faulty.emulate_window_fault(fault);
+        let (was, after) = smudged(&faulty, None);
+        assert_eq!(faulty.windows_found(), Some(found), "{fault:?}");
+        let (moved_so, _) = apart(&was, &after);
+        let (unlike, most) = apart(&after, &plain);
+        eprintln!("{fault:?} ({found:?}): {moved_so} pixels moved, {unlike} unlike the plain run's, by {most} at most");
+        assert_eq!(was, before, "{fault:?}: the layer before");
+        assert!(moved_so > 800, "{fault:?}: a smudge moved {moved_so} pixels");
+        match found {
+            Windows::Unsound => assert!(most <= 2, "{fault:?}: {most} apart from the compute passes'"),
+            _ => assert_eq!(unlike, 0, "{fault:?}: {unlike} pixels unlike the plain run's"),
+        }
+        assert_eq!(faulty.errors(), 0);
     }
 }

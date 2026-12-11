@@ -32,6 +32,7 @@ mod rewind;
 mod second_marks;
 mod smudge;
 mod store;
+pub(crate) mod window_check;
 
 pub(crate) use carry_check::CarryCheck;
 pub use carry_check::CarryFault;
@@ -40,6 +41,8 @@ pub use outside::OutsideTransform;
 #[cfg(all(test, not(target_vendor = "apple")))]
 pub(crate) use outside::outside_transform_source;
 pub use store::{LayerStore, STORE_LIT};
+pub(crate) use window_check::WindowCheck;
+pub use window_check::{WindowFault, WindowStep, Windows};
 
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -4040,8 +4043,9 @@ pub(crate) struct Abilities {
     /// The format liquify's field takes here, where liquify can run in floats (it adds its stamps
     /// up in half floats, and the field's offsets are floats); else it runs in integers.
     pub(crate) liquify_format: Option<wgpu::TextureFormat>,
-    /// Whether the compute passes run (see [`Gpu::computes`]): without them nothing smudges, wet
-    /// paint and paint laid in place are laid dry, and no stroke is laid by its rule.
+    /// Whether the compute passes run (see [`Gpu::computes`]; not where the device's smudge windows
+    /// come out wrong: see `window_check.rs`): without them smudges, wet paint and strokes laid by
+    /// their rule go through the fragment passes (see `fragments.rs`).
     pub(crate) computes: bool,
     /// The carried rule pass laid wrong, as a test asks (see [`CarryFault::Miscompiled`]).
     pub(crate) miscompiled_carry: bool,
@@ -4055,7 +4059,7 @@ impl Abilities {
         Abilities {
             stroke_format: if floats { STROKE_FORMAT } else { LAYER_FORMAT },
             liquify_format: if floats { liquify_format(gpu) } else { None },
-            computes: gpu.computes(),
+            computes: gpu.computes() && gpu.windows() != Windows::Unsound,
             miscompiled_carry: gpu.carry_fault() == CarryFault::Miscompiled,
             rule_out: gpu.rule_out(),
         }
@@ -4450,8 +4454,9 @@ pub struct Canvas {
     windows_sent_apart: u64,
     uniforms_given: AtomicU64,
     passes_given: usize,
-    /// Smudge windows go back into their textures drawn, not copied (on OpenGL unless set; see
-    /// [`smudge::WindowBack`]), and how many parts of them have been drawn back so far.
+    /// Smudge windows go back into their textures drawn, not copied (on OpenGL unless set, or the
+    /// device's check found them wrong drawn back: see [`smudge::WindowBack`], `window_check.rs`),
+    /// and how many parts of them have been drawn back so far.
     windows_back: bool,
     windows_drawn_back: u64,
     /// Strokes painting in place keep marks to go back to as they are laid again (see `rewind.rs`),
@@ -5069,7 +5074,7 @@ impl Canvas {
             windows_sent_apart: 0,
             uniforms_given: AtomicU64::new(0),
             passes_given: 0,
-            windows_back: gpu.is_gl(),
+            windows_back: gpu.draws_windows_back(),
             windows_drawn_back: 0,
             rewinds: true,
             rewind_most: None,
@@ -21110,6 +21115,85 @@ mod tests {
         }
         assert_eq!(full.errors(), 0);
         assert_eq!(old.errors(), 0);
+    }
+
+    /// A GPU whose smudge windows come out wrong, as its check finds (see `window_check.rs`: a
+    /// moto g56's PowerVR BXM on OpenGL ES smudged nothing), keeps its half floats and goes
+    /// without compute passes: its smudges, wet paint and strokes laid by their rule go through the
+    /// fragment passes, and come out as on a full GPU within a step or two of 8 bits, changing as
+    /// much of the layer. One whose windows are only wrong drawn back keeps its compute passes,
+    /// its windows copied back, and lays each texel for texel as a full one.
+    #[test]
+    fn a_gpu_whose_smudge_windows_come_out_wrong_lays_strokes_in_fragment_passes_as_a_full_one_does() {
+        use procraft_engine::geom::Vec2;
+        let (Ok(full), Ok(faulty), Ok(back)) = (Gpu::headless(), Gpu::headless(), Gpu::headless()) else { return };
+        if !(full.computes() && full.draws_half_floats()) {
+            return eprintln!("skipped: no full GPU");
+        }
+        // the passes' work landing nowhere; and a draw back that draws nothing
+        faulty.emulate_window_fault(WindowFault::ComputeIdle);
+        back.emulate_window_fault(WindowFault::BackIdle);
+        {
+            let doc = procraft_engine::document::Document::new(8, 8);
+            let on = |gpu: &Gpu| Canvas::new(gpu, &doc).unwrap();
+            let (sound, unsound, copied) = (on(&full), on(&faulty), on(&back));
+            assert_eq!(full.windows_found(), Some(Windows::Sound));
+            assert_eq!(faulty.windows_found(), Some(Windows::Unsound));
+            assert_eq!(back.windows_found(), Some(Windows::CopiedBack));
+            assert!(sound.pipelines.compute.is_some() && sound.pipelines.fragments.is_none());
+            assert!(unsound.pipelines.compute.is_none() && unsound.pipelines.fragments.is_some());
+            assert_eq!(unsound.stroke_format(), STROKE_FORMAT, "its half floats kept");
+            assert!(copied.pipelines.compute.is_some() && copied.pipelines.fragments.is_none());
+            assert_eq!(sound.draws_windows_back(), full.is_gl());
+            assert!(!copied.draws_windows_back() && !unsound.draws_windows_back());
+        }
+        let stamps: Vec<Stamp> = (0..18)
+            .map(|i| Stamp {
+                time_ms: 20.0 * f64::from(i),
+                distance: 7.0 * i as f32,
+                transfer: 0.5 + 0.03 * i as f32,
+                ..Stamp::round(Vec2::new(-4.0 + 9.0 * i as f32, 10.0 + 4.5 * i as f32), 9.0, 0.9)
+            })
+            .collect();
+        let smudge = StrokeStyle::new(StrokeTool::Smudge, [0.0; 3], 1.0);
+        let wet = StrokeStyle {
+            wet_pull: Some(0.6),
+            load: 0.4,
+            dilution: 0.3,
+            rendering: Rendering::Gradual,
+            ..StrokeStyle::new(StrokeTool::Paint, [0.2, 0.3, 0.8], 1.0)
+        };
+        let by_rule = StrokeStyle {
+            hardness: 0.3,
+            rendering: Rendering::Gradual,
+            ..StrokeStyle::new(StrokeTool::Paint, [0.9, 0.6, 0.1], 0.8)
+        };
+        let styles = [
+            ("smudge", smudge),
+            ("smudge, pulled", StrokeStyle { pull: 0.5, ..smudge }),
+            ("smudge, blurred", StrokeStyle { blur: 0.7, ..smudge }),
+            ("wet", wet),
+            ("laid by its rule", by_rule),
+        ];
+        let untouched = patches(150, 110);
+        for (name, style) in styles {
+            let on_full = stroked(&full, style, &stamps, None);
+            let on_faulty = stroked(&faulty, style, &stamps, None);
+            let (_, changed_full) = differ(&untouched, &on_full);
+            let (_, changed) = differ(&untouched, &on_faulty);
+            let (most, n) = differ(&on_full, &on_faulty);
+            eprintln!(
+                "{name}: {changed} channels changed in fragment passes, {changed_full} on a full GPU; {most} apart at \
+                 most, {n} differ"
+            );
+            assert!(changed_full > 0, "{name}: a full GPU changed nothing");
+            assert!(changed * 5 >= changed_full * 4, "{name}: {changed} of {changed_full} changed");
+            assert!(most <= 2, "{name}: {most}");
+            assert!(stroked(&back, style, &stamps, None) == on_full, "{name}: with windows copied back");
+        }
+        for gpu in [&full, &faulty, &back] {
+            assert_eq!(gpu.errors(), 0);
+        }
     }
 
     /// Wet paint and paint laid in place, a pass's stamps laid in runs at once (each pixel going

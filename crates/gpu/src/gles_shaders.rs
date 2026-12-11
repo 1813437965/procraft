@@ -254,6 +254,18 @@ fn the_float_reads_check_translates_for_opengl_es_3_1_and_3_2() {
     assert!(failed.is_empty(), "failed for OpenGL ES:\n{}", failed.join("\n"));
 }
 
+/// The shader a device's smudge windows are checked with on OpenGL (ES) (see
+/// `canvas/window_check.rs`) translates for GLSL ES 3.10 and 3.20: its two compute passes and the
+/// draw of its layer.
+#[test]
+fn the_smudge_window_check_translates_for_opengl_es_3_1_and_3_2() {
+    let all = translate("smudge window check", crate::canvas::window_check::CHECK);
+    assert_eq!(all.len(), 4, "four entry points");
+    let failed: Vec<String> =
+        all.iter().flat_map(|t| t.failed.iter().map(move |why| format!("{}: {why}", t.entry))).collect();
+    assert!(failed.is_empty(), "failed for OpenGL ES:\n{}", failed.join("\n"));
+}
+
 /// The rule pass of a GPU without compute passes takes its rule as a constant, a pipeline for
 /// each, as the compute passes do, never from the part's list: read there, inside the loop over a
 /// tile's stamps, the Adreno 750's compiler (Vulkan and OpenGL ES alike) laid every stroke there

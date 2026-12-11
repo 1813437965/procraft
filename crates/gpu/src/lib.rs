@@ -51,6 +51,7 @@ pub use canvas::{
 pub use canvas::{
     CanvasPaper, CarryFault, DisplayCheck, GREY_LOOK, PYRAMID_LEVELS, STROKES_AT_ONCE, ViewLook, pyramid_levels,
 };
+pub use canvas::{WindowFault, WindowStep, Windows};
 pub use choice::{
     GpuMemory, best_gpu, choose_gpu, gpu_memory, gpus_to_choose, know_gpu_memory, passed_over, prefer_gpu,
     preferred_gpu,
@@ -577,6 +578,9 @@ pub struct Gpu {
     /// Whether what is drawn into its float textures reads back as drawn, by format: checked before
     /// the canvases' pipelines are made, on OpenGL (ES) (see `float_reads.rs`).
     float_reads: Arc<float_reads::FloatReads>,
+    /// How its smudge windows go: checked before the canvases' pipelines are made, on OpenGL (ES)
+    /// (see `canvas/window_check.rs`).
+    windows: Arc<canvas::WindowCheck>,
     /// Whether it refuses the canvases made on it, as a test asks (see [`Gpu::refuse_canvases`]).
     refuses: Arc<AtomicBool>,
     /// Where its rule passes write as a test asks, if it does (see [`Gpu::emulate_rule_out`]):
@@ -967,6 +971,7 @@ impl Gpu {
             stale: Arc::new(stale::Stale::new(stale, drawn)),
             carry: Arc::default(),
             float_reads: Arc::default(),
+            windows: Arc::default(),
             refuses: Arc::default(),
             rule_out: Arc::default(),
         };
