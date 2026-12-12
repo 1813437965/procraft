@@ -11,6 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** The Add text editor: its Edit style sheet as measured (390 pt) and on the S25 (525 dp), its ranges and its menu. */
 class PocketTextTest {
@@ -273,18 +274,37 @@ class PocketTextTest {
     }
 
     @Test
-    fun newTextStandsAboveTheCanvasTopWhereTheWindowsQuarterIs() {
-        // a Square canvas (2048) across a 1080 x 2340 window, its top 630 down: the window's quarter (585)
-        // is above it, so the new box (100 tall) stands above the top, not clamped to it as the core keeps it
-        val k = 1080f / 2048f
-        val m = listOf(k, 0f, 0f, k, 0f, 630f)
-        val top = newTextTop(m, 1080f, 2340f, 100f)!!
-        assertEquals((585f - 630f) / k - 50f, top, 0.01f)
-        assertTrue(top < 0f)
-        // the canvas zoomed in past the quarter: its box's middle there, on the canvas
-        val inside = newTextTop(listOf(2f, 0f, 0f, 2f, -500f, -100f), 1080f, 2340f, 100f)!!
-        assertEquals((585f + 100f) / 2f - 50f, inside, 0.01f)
-        // a view that flattens the canvas places nothing
-        assertNull(newTextTop(listOf(0f, 0f, 0f, 0f, 0f, 0f), 1080f, 2340f, 100f))
+    fun addTextZoomsASquareCanvasOutAndStandsTheBoxJustAboveItsTop() {
+        // the phone (390 x 844 points, 3 pixels a point): a 2048 square fitted 390 across zooms out
+        // to 246.7 points, centred on the screen's middle: x 72-318.7, y 298.3-545 as measured
+        val fitted = 390f
+        val shown = fitted * TEXT_ZOOM_SHARE
+        val (left, top) = (390f - shown) / 2f to 422f - shown / 2f
+        println("canvas %.2f pt (%.1f%% of fitted) at (%.2f, %.2f)".format(shown, TEXT_ZOOM_SHARE * 100f, left, top))
+        assertEquals(246.7f, shown, 0.001f)
+        assertEquals(63.3f, TEXT_ZOOM_SHARE * 100f, 0.05f)
+        assertEquals(72f, left, 0.5f)
+        assertEquals(298.3f, top, 0.5f)
+        // the view it settles to, window pixels: the box (404 canvas pixels tall, as measured y -290 to
+        // 114) stands with its middle 10.6 points (88 canvas pixels) above the top
+        val k = shown * 3f / 2048f
+        val m = listOf(k, 0f, 0f, k, left * 3f, top * 3f)
+        val boxTop = newTextAbove(m, 3f, 404f)!!
+        println("box from y %.1f to %.1f canvas pixels, middle %.1f pt above the top".format(boxTop, boxTop + 404f, -(boxTop + 202f) * k / 3f))
+        assertEquals(-290f, boxTop, 1f)
+        assertEquals(114f, boxTop + 404f, 1f)
+        assertEquals(NEW_TEXT_ABOVE, -(boxTop + 202f) * k / 3f, 0.001f)
+        // on screen: its middle at 287.7 (measured y 263.3-312)
+        assertEquals((263.3f + 312f) / 2f, top - NEW_TEXT_ABOVE, 0.5f)
+        // a view that isn't one places nothing
+        assertNull(newTextAbove(listOf(0f, 0f, 0f, 0f, 0f, 0f), 3f, 100f))
+        assertNull(newTextAbove(emptyList(), 3f, 100f))
+        // Add text zooms out, places the box by the view it settles to and keeps the zoom (no fit after)
+        val vm = File("src/main/java/io/github/artcraftandroid/procraftpocket/PocketViewModel.kt").readText()
+        val add = vm.substringAfter("fun addText()").substringBefore("fun editText(")
+        assertTrue(add.contains("s.settleToFitShare(TEXT_ZOOM_SHARE)"))
+        assertTrue(add.contains("newTextAbove(going, window.density, tall)"))
+        assertTrue(add.indexOf("settleToFitShare") < add.indexOf("newTextPlaced"))
+        assertFalse(add.contains("settleToFit()") || add.contains("fitView()"))
     }
 }

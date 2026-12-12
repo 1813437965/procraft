@@ -808,6 +808,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     /** The view moved (a gesture, the window): what is drawn over the canvas follows it. */
     fun refreshView() {
         val s = session ?: return
+        // text being edited is drawn over the canvas where it now shows
+        viewTick++
         if (guideEditing || guide?.on == true) guide = s.guide()
         if (crop != null) readCrop()
         if (transformBox != null) transformView = s.viewMatrix()
@@ -1228,9 +1230,13 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (session !== s) return@launch
             val (w, h) = window.widthPixels.toFloat() to window.heightPixels.toFloat()
+            // the phone zooms the canvas out, its middle in the window's, and keeps it so after the edit
+            val going = s.settleToFitShare(TEXT_ZOOM_SHARE)
+            followView()
+            // sized for the view it settles to (the core takes that one)
             val placed = s.newTextPlaced(newTextInfo(s.color(), style), w, h, window.density * NEW_TEXT_SCALE)
-            // where the window's quarter is above the canvas's top, the phone stands it there (the core keeps it on the canvas)
-            val info = textBox(placed).getOrNull(3)?.let { tall -> newTextTop(s.viewMatrix(), w, h, tall) }?.let { placed.copy(y = it) } ?: placed
+            // its middle just above the canvas's top (the core keeps new text on the canvas, the phone doesn't)
+            val info = textBox(placed).getOrNull(3)?.let { tall -> newTextAbove(going, window.density, tall) }?.let { placed.copy(y = it) } ?: placed
             if (s.textBegin(null, info) == null) {
                 say("Add text", "no room for more layers")
                 return@launch

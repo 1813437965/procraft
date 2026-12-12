@@ -333,17 +333,27 @@ fun windowToCanvas(x: Float, y: Float, m: List<Float>): Offset? {
     return Offset((m[3] * dx - m[2] * dy) / det, (m[0] * dy - m[1] * dx) / det)
 }
 
-/** How far down the window new text's box stands, its middle (as the core places it). */
-const val NEW_TEXT_DOWN = 0.25f
+/**
+ * Add text zooms the canvas out to this share of its fitted size, as the phone does: a square
+ * canvas fitted 390 points across shows 246.7 across (measured x 72-318.7, y 298.3-545), its
+ * middle on the screen's.
+ */
+const val TEXT_ZOOM_SHARE = 246.7f / 390f
+
+/** New text's box stands with its middle this many points above the canvas's top (measured 10.6). */
+const val NEW_TEXT_ABOVE = 10.6f
 
 /**
- * New text's top on the canvas as the phone places it: its box ([tall] high) with its middle a
- * quarter of the way down a [windowWidth] x [windowHeight] window, in the middle across, through the
- * view [m]; above the canvas's top where that is (the core keeps new text on the canvas, the phone
- * doesn't). None for a view that flattens the canvas.
+ * New text's top on the canvas as the phone places it with the canvas zoomed out: its box ([tall]
+ * high) with its middle [NEW_TEXT_ABOVE] points above the canvas's top on the view [m] it settles
+ * to, [density] window pixels a point. None for a view that isn't one.
  */
-fun newTextTop(m: List<Float>, windowWidth: Float, windowHeight: Float, tall: Float): Float? =
-    windowToCanvas(windowWidth / 2f, windowHeight * NEW_TEXT_DOWN, m)?.let { it.y - tall / 2f }
+fun newTextAbove(m: List<Float>, density: Float, tall: Float): Float? {
+    if (m.size < 6) return null
+    val shown = kotlin.math.hypot(m[0], m[1])
+    if (shown < 1e-6f) return null
+    return -NEW_TEXT_ABOVE * density / shown - tall / 2f
+}
 
 /** The smallest upright window rectangle around the canvas box [box] (`[left, top, width, height]`) through the view [m]. */
 fun windowBox(box: List<Float>, m: List<Float>): Rect? {

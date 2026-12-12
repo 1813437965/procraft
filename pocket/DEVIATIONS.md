@@ -253,10 +253,10 @@ differs on purpose, in plain words.
 
 ## Text
 
-- **Add text leaves the canvas where it is.** On a square canvas the phone zooms the canvas out to
-  about 63% of its fitted size, centred, and stands the new box on its top edge, mostly above it.
-  Pocket stands the new box a quarter of the way down the window (above the canvas's top where that
-  is, as the phone allows) without zooming.
+- **Add text zooms every canvas the way a square one was seen.** On a square canvas the phone
+  zooms out to 63% of the fitted size (246.7 of 390 points), centred, stands the new box with its
+  middle 10.6 points above the canvas's top and keeps the zoom after the edit. Only the square was
+  measured; Pocket does the same on a canvas of any shape.
 - **The typefaces are the phone's own.** Edit style's Typeface list offers Android's font families
   (Sans Serif, Serif, Monospace and the rest) and the fonts added with Import, each name drawn in
   its own face. The styles beside them are ProCraft's (Thin to Black, each upright and slanted), the
