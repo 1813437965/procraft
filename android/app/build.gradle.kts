@@ -1,4 +1,5 @@
 import java.io.ByteArrayOutputStream
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -29,7 +30,7 @@ val appVersionCode: Int = versionCodeOf(appVersion, "procraft.version", "procraf
 
 // ProCraft Pocket, the same app under its own app ID, starting on the phone interface: its version
 // and code are numbered the same way, from ../pocket/android/version.properties or -Ppocket.version
-val pocketVersions = java.util.Properties().apply { file("../../pocket/android/version.properties").reader().use { load(it) } }
+val pocketVersions = Properties().apply { file("../../pocket/android/version.properties").reader().use { load(it) } }
 fun pocketProperty(name: String): String? = providers.gradleProperty(name).orNull ?: pocketVersions.getProperty(name)
 val pocketVersion: String = requireNotNull(pocketProperty("pocket.version"))
 val pocketVersionCode: Int = versionCodeOf(pocketVersion, "pocket.version", "pocket.versionCode", pocketProperty("pocket.versionCode"))
