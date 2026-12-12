@@ -37,6 +37,10 @@
 </p>
 
 <p align="center">
+  <sub><b>Switching between Pocket and Full.</b> ProCraft and ProCraft Pocket are one app with two interfaces: ProCraft opens on Full (for tablets), ProCraft Pocket on Pocket (for phones). From Full to Pocket: open an artwork, then Actions (the wrench) › Prefs › <b>Interface</b> › Pocket. From Pocket to Full: Actions › Prefs › <b>Interface</b> › Full. The artwork you have open, your colours and your brush come along, and the app opens on the one you chose next time. The switch is in nightly 0.0.8-beta-nightly.20261212.2 and later; on Releases ProCraft Pocket is the <code>procraft-pocket-…-android-arm64.apk</code>.</sub>
+</p>
+
+<p align="center">
   <a href="#painting">Painting</a> ·
   <a href="#layers-and-colour">Layers &amp; colour</a> ·
   <a href="#adjustments-and-transform">Adjustments &amp; transform</a> ·
@@ -144,7 +148,7 @@ ProCraft is in beta, on Android tablets, on the desktop (Windows and Linux) and 
 | Plugins: `.procraft-plugin` files you import in Prefs › Plugins, each off until you turn it on and gone without a trace when you turn it off. Filters (a few lines of WGSL, under Adjustments) and sandboxed WebAssembly that changes how the app behaves, such as Interface, Touch offset and ColorDrop tools. How to write one: [docs/plugins.md](docs/plugins.md) | ✅ |
 | More for plugins: buttons that change the artwork (asking permission first), panels of their own, the colour picker drawn their way, kinds of artwork and of layer of their own, such as Vector layers | ✅ |
 | Brush engines in plugins: brush files another app's engine draws, drawn by a plugin as that app draws them, with a brush studio of its own, such as Krita brushes (Krita's pixel brush) | 🚧 |
-| Phones: their own app, ProCraft Pocket (this one is for tablets) | ⬜ |
+| Phones: ProCraft Pocket, the phone interface, in both downloads and switched in Prefs › Interface (alpha) | 🚧 |
 
 <sub>✅ works today · 🚧 in progress · ⬜ not started · 🚫 not planned</sub>
 
