@@ -30,11 +30,12 @@ A picture in which no code can be read says so ("No brush QR codes could be read
 
 - **Timed ends.** A stroke's start and end thin and fade over a time (Start and End Duration), not
   a length: at 100 %, the start reaches 90 % of its width in about 68 ms and the end in about 34 ms,
-  at any speed. Above 100 % the ends swell (200 % is twice the width).
+  at any speed; past 100 % they last longer (up to half a second at 500 %). Above 100 % the ends
+  swell (200 % is twice the width).
 - **Thickness** as the stroke's width: the size slider's px across, as the app that made it measures it.
-- **Anti-aliasing off**: hard edges stepped by whole pixels and no line under a pixel thin, in ProCraft. ToonCraft draws them smooth for now.
+- **Anti-aliasing off**: whole-pixel sizes, each dab on the pixel grid, hard edges stepped by whole pixels (a blurred brush stays soft) and no line under a pixel thin, in ProCraft. ToonCraft draws them smooth for now.
 - **Pressure** on thickness, opacity and blur, each through its curve when the curve is on.
-- **Speed** on thickness, opacity and blur.
+- **Speed** on thickness, opacity and blur: above 0 a slow stroke is thinner or fainter and a fast one fuller, below 0 a fast one thinner.
 - **Jitter**: position (or only across the stroke), thickness, opacity, spacing, angle, and colour
   (hue, saturation, brightness) per dab, per stroke, per endpoint or per particle.
 - **Particles** (scatter): dabs spread within the stroke's width, their size, how many and how far

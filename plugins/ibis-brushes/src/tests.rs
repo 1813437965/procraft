@@ -427,3 +427,81 @@ fn a_tap_without_anti_aliasing_lays_a_dot_of_whole_pixels_its_aspect_shapes() {
     assert!((19..=21).contains(&tall), "as tall as its thickness: {tall}");
     assert!((8..=10).contains(&wide), "as narrow as 1 - 0.95 x 60 % of it: {wide}");
 }
+
+/// Without anti-aliasing each dab sits on the pixel grid by its size: an odd one on a pixel's
+/// middle, an even one on a pixel corner, its size whole pixels; not with dots or anti-aliasing. So
+/// a 1 px line on a slant never drops a pixel (off the grid a 1 px round covers no pixel by half).
+#[test]
+fn without_anti_aliasing_dabs_sit_on_the_pixel_grid() {
+    let slant: Vec<(f32, f32)> = (0..=60).map(|k| (40.3 + 5.0 * k as f32, 20.7 + 1.3 * k as f32)).collect();
+    let on = |dabs: &[Dab], at: f32| dabs.iter().all(|d| d.x.fract() == at && d.y.fract() == at);
+    for (size, at) in [(1.0, 0.5), (1.4, 0.5), (2.0, 0.0), (2.6, 0.5), (21.0, 0.5), (30.0, 0.0)] {
+        let dabs = drawn(&aliased(&[]), size, &slant);
+        assert!(dabs.len() > 30 && on(&dabs, at), "{size} px: on {at}");
+        assert!(dabs.iter().all(|d| d.diameter.fract() == 0.0), "{size} px: whole pixels");
+    }
+    let dotted = drawn(&aliased(&[("dot", 0.5)]), 1.0, &slant);
+    let smooth = drawn(&brush(0, &[], FRESH_A, FRESH_B), 1.0, &slant);
+    assert!(!on(&dotted, 0.5) && !on(&smooth, 0.5), "off the grid with dots or anti-aliasing");
+    // a 1 px line across 240 px: a pixel in every column it crosses
+    let px = laid(&drawn(&aliased(&[]), 1.0, &slant), 400, 100);
+    let gaps = (41..340).filter(|&x| (0..100).all(|y| px[y * 400 + x] < 0.5)).count();
+    println!("1 px hard line on a slant: {gaps} columns without a pixel");
+    assert_eq!(gaps, 0);
+}
+
+/// Without anti-aliasing a blurred dab keeps its blur (only the hard round is made all or nothing).
+#[test]
+fn without_anti_aliasing_a_blurred_dab_stays_soft() {
+    let blurred = aliased(&[("start_blur", 0.6), ("middle_blur", 0.6), ("end_blur", 0.6)]);
+    let points: Vec<(f32, f32)> = (0..=20).map(|k| (40.0 + 5.0 * k as f32, 50.0)).collect();
+    let dabs = drawn(&blurred, 21.0, &points);
+    assert!(dabs.iter().all(|d| d.tip > 0 && d.threshold == 0.0), "blurred: soft");
+    let hard = drawn(&aliased(&[]), 21.0, &points);
+    assert!(hard.iter().all(|d| d.tip == 0 && d.threshold == 0.5), "unblurred: hard");
+}
+
+/// An end longer than 100 % lasts as the app times it: 50 ms at 100 %, growing evenly to 500 ms at
+/// 500 % (so 275 ms at 300 %); the start 100 ms a 100 %. The part held back before the pen lifts is
+/// the end's length.
+#[test]
+fn an_end_over_a_hundred_percent_lasts_its_time() {
+    for (duration, ms) in [(0.5, 25.0), (1.0, 50.0), (3.0, 275.0), (5.0, 500.0)] {
+        let b = pen(&[("end_duration", duration)]);
+        let mut s = Stroke::new(Rc::clone(&b), Begin { colour: [0.0; 3], diameter: 30.0, seed: 7 });
+        // 1000 px a second (speed doesn't tell), x = 100 + t
+        let samples: Vec<Sample> = (0..=60)
+            .map(|k| {
+                let t = k as f32 * 1000.0 / 60.0;
+                Sample { x: 100.0 + t, y: 50.0, pressure: 1.0, ms: f64::from(t) }
+            })
+            .collect();
+        s.add(&samples);
+        let last = s.out.iter().map(|d| d.x).fold(0.0, f32::max);
+        let held = 1100.0 - last;
+        println!("end {duration}: {held:.1} ms held back (want {ms})");
+        assert!(held >= ms && held <= ms + 8.0, "end {duration}: {held} ms held, want {ms}");
+    }
+}
+
+/// A speed setting above 0 thins (or fades) a slow stroke to 1/(k + 1) and fills it out when fast
+/// (thickness up to 1 + k²/(k + 1)); below 0 it leaves a slow stroke whole.
+#[test]
+fn a_positive_speed_setting_thins_slow_strokes_and_fills_fast_ones() {
+    let middle = |b: &Rc<Brush>, speed: f32| {
+        let dabs = swipe(b, 1280.0, speed, |_| Vec::new());
+        let m: Vec<&Dab> = dabs.iter().filter(|d| (500.0..900.0).contains(&d.x)).collect();
+        let n = m.len().max(1) as f32;
+        (m.iter().map(|d| d.diameter).sum::<f32>() / n, m.iter().map(|d| d.opacity).sum::<f32>() / n)
+    };
+    let ends = [("start_thickness", 1.0), ("end_thickness", 1.0)];
+    let thick = brush(0, &[ends[0], ends[1], ("speed_thickness", 1.0)], FRESH_A, FRESH_B);
+    let faint = brush(0, &[ends[0], ends[1], ("speed_opacity", 1.0)], FRESH_A, FRESH_B);
+    let (slow, _) = middle(&thick, 427.0);
+    let (fast, _) = middle(&thick, 9000.0);
+    let (_, slow_opacity) = middle(&faint, 427.0);
+    println!("speed +100 %: {slow:.1} px slow, {fast:.1} fast; opacity {slow_opacity:.2} slow");
+    assert!((slow - 15.0).abs() < 0.5, "slow: half as thick: {slow}");
+    assert!((fast - 45.0).abs() < 0.5, "fast: 1.5 times as thick: {fast}");
+    assert!((slow_opacity - 0.5).abs() < 0.02, "slow: half as opaque: {slow_opacity}");
+}

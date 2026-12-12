@@ -4,14 +4,18 @@
 //! - A stroke's ends are timed, not measured in length: from its first sample the start eases from
 //!   its start thickness and opacity to the brush's over [`START_RAMP_MS`] times its start duration,
 //!   and the end over [`END_RAMP_MS`] times its end duration before the pen lifts (each eased out
-//!   squared, as captured strokes thin and fade). A value above 100 % swells the end. So the last
-//!   part of a stroke is held until the pen lifts, when its end is known.
+//!   squared, as captured strokes thin and fade); past 100 % each grows on towards [`MOST_RAMP_MS`]
+//!   at 500 %. A value above 100 % swells the end. So the last part of a stroke is held until the pen
+//!   lifts, when its end is known.
 //! - Pressure sets thickness and opacity (through their curves, smooth through their points, when
-//!   switched on), speed sets thickness, opacity and blur; jitter moves, sizes, fades, spaces, turns
+//!   switched on), speed sets thickness, opacity and blur (a setting above 0 thins a slow stroke and
+//!   fills out a fast one, below 0 thins a fast one); jitter moves, sizes, fades, spaces, turns
 //!   and colours each dab; blur picks a softer round tip.
-//! - With anti-aliasing off, each dab says its tip is hard (the dab's threshold word): the pixels
-//!   it covers half of or more paint fully and the rest not at all, so its edges step by whole
-//!   pixels; and no dab is under a pixel across.
+//! - With anti-aliasing off, the size is whole pixels (at least one), each dab sits on the pixel
+//!   grid (on a pixel's middle at an odd size, between four at an even one, unless the brush has
+//!   dots), and its round tip says it is hard (the dab's threshold word): the pixels it covers more
+//!   than half of paint fully and the rest not at all, so its edges step by whole pixels. A blurred
+//!   dab stays soft, and no dab is under a pixel across.
 //! - Scatter lays particles (density of them a dab, their size a share of the thickness) within
 //!   the dab's round. Double lays an outline in the current colour and its body over it in the
 //!   brush's own colour; Watercolor lays a mix of its colour and the colour it picked up, carried
@@ -26,6 +30,8 @@ use crate::format::{Kind, switch};
 /// and the end in about 34 ms, at any speed.
 pub const START_RAMP_MS: f32 = 100.0;
 pub const END_RAMP_MS: f32 = 50.0;
+/// How long a ramp is at a duration of 500 %, ms: past 100 % both grow evenly up to it.
+pub const MOST_RAMP_MS: f32 = 500.0;
 /// The speed (canvas pixels a second) where speed starts to tell, and where it tells fully: at a
 /// speed setting of -104 % on opacity a stroke at 1280 is whole, at 2133 about 87 %, at 5120 gone.
 pub const SPEED_FROM: f32 = 1700.0;
@@ -36,9 +42,9 @@ const SPEED_WINDOW: f32 = 50.0;
 const WATER_STRENGTH: f32 = 0.3;
 /// The least spacing, canvas pixels.
 const LEAST_STEP: f32 = 0.5;
-/// A brush with anti-aliasing off: each pixel its tip covers half of or more paints fully, the rest
-/// not at all, and a dab is never under a pixel across (turning anti-aliasing off raises the least
-/// thickness to 1 px).
+/// A brush with anti-aliasing off: each pixel its round tip covers more than half of paints fully,
+/// the rest not at all, and a dab is never under a pixel across (turning anti-aliasing off raises the
+/// least thickness to 1 px).
 pub const HARD_THRESHOLD: f32 = 0.5;
 pub const HARD_LEAST: f32 = 1.0;
 
@@ -199,6 +205,29 @@ pub fn speed_share(v: f32) -> f32 {
     ((v - SPEED_FROM) / (SPEED_FULL - SPEED_FROM)).clamp(0.0, 1.0)
 }
 
+/// What a speed setting `k` (-2..2) multiplies by at `v` canvas pixels a second: 1 + k times how
+/// far speed tells. Below 0 that is [`speed_share`]; above 0 it starts at -1/(k + 1) at rest (so a
+/// slow stroke is thinner or fainter) and grows with speed, up to 1. `capped`: speed counts only up
+/// to [`SPEED_FULL`] (thickness), else on past it (opacity).
+pub fn speed_factor(k: f32, v: f32, capped: bool) -> f32 {
+    let raw = ((v - SPEED_FROM) / (SPEED_FULL - SPEED_FROM)).max(0.0);
+    let raw = if capped { raw.min(1.0) } else { raw };
+    let share = if k > 0.0 { raw - 1.0 / (k + 1.0) } else { raw };
+    (1.0 + k * share.clamp(-1.0, 1.0)).max(0.0)
+}
+
+/// How long a ramp of `duration` (a share, 1 = 100 %) lasts whose 100 % lasts `base` ms: in step up
+/// to 100 %, then on evenly to [`MOST_RAMP_MS`] at 500 %.
+pub fn ramp_ms(base: f32, duration: f32) -> f32 {
+    base * duration.min(1.0) + (MOST_RAMP_MS - base) * (duration - 1.0).max(0.0) / 4.0
+}
+
+/// Where a dab of a brush with anti-aliasing off sits, its size `size` whole pixels: on the middle
+/// of the pixel under it at an odd size, on the pixel corner nearest it at an even one.
+pub fn on_grid(x: f32, y: f32, size: f32) -> (f32, f32) {
+    if (size as i64) % 2 == 0 { (x.round(), y.round()) } else { (x.floor() + 0.5, y.floor() + 0.5) }
+}
+
 /// A curve's value at `x`: smooth through its points (monotone cubic), flat past its ends.
 pub fn curve_at(points: &[(f32, f32)], x: f32) -> f32 {
     let n = points.len();
@@ -318,7 +347,17 @@ impl Stroke {
     }
 
     fn end_ramp(&self) -> f32 {
-        END_RAMP_MS * self.brush.ibis.get("end_duration")
+        ramp_ms(END_RAMP_MS, self.brush.ibis.get("end_duration"))
+    }
+
+    /// The brush's size, canvas pixels: as the slider asks, or whole pixels (at least one) with
+    /// anti-aliasing off.
+    fn size(&self) -> f32 {
+        if self.brush.ibis.switches() & switch::ANTI_ALIASING == 0 {
+            self.begin.diameter.round().max(HARD_LEAST)
+        } else {
+            self.begin.diameter
+        }
     }
 
     pub fn add(&mut self, samples: &[Sample]) {
@@ -416,7 +455,7 @@ impl Stroke {
     /// The thickness and opacity (shares of the brush's) and blur (0..1) at `q`.
     fn dynamics(&self, q: Point) -> (f32, f32, f32) {
         let i = &self.brush.ibis;
-        let es = ease(q.t / (START_RAMP_MS * i.get("start_duration")));
+        let es = ease(q.t / ramp_ms(START_RAMP_MS, i.get("start_duration")));
         let ee = self.end_ms.map_or(1.0, |e| ease((e - q.t) / self.end_ramp()));
         let ramp = |start: f32, end: f32| (start + (1.0 - start) * es) * (end + (1.0 - end) * ee);
         let mut thick = ramp(i.get("start_thickness"), i.get("end_thickness"));
@@ -432,8 +471,8 @@ impl Stroke {
         opacity *= by(i.get("pressure_opacity"), co);
         // speed
         let g = speed_share(q.v);
-        thick *= (1.0 + i.get("speed_thickness") * g).max(0.0);
-        opacity *= (1.0 + i.get("speed_opacity") * g).clamp(0.0, 1.0);
+        thick *= speed_factor(i.get("speed_thickness"), q.v, true);
+        opacity *= speed_factor(i.get("speed_opacity"), q.v, false);
         let mut blur = i.get("start_blur") + (i.get("middle_blur") - i.get("start_blur")) * es;
         blur = i.get("end_blur") + (blur - i.get("end_blur")) * ee;
         blur += i.get("speed_blur") * g + i.get("pressure_blur") * (1.0 - q.p);
@@ -445,7 +484,7 @@ impl Stroke {
         let i = &self.brush.ibis;
         let (thick, _, _) = self.dynamics(q);
         let jitter = i.get("jitter_spacing") * (2.0 * self.random.next() - 1.0);
-        (self.begin.diameter * thick * i.get("spacing") * (1.0 + jitter)).max(LEAST_STEP)
+        (self.size() * thick * i.get("spacing") * (1.0 + jitter)).max(LEAST_STEP)
     }
 
     /// The dabs at `q`, heading `dir`.
@@ -454,7 +493,7 @@ impl Stroke {
         let i = &brush.ibis;
         let (thick, opacity, blur) = self.dynamics(q);
         let r = [0; 6].map(|_| self.random.next());
-        let diameter = self.begin.diameter * thick * (1.0 - i.get("jitter_thickness") * r[0]);
+        let diameter = self.size() * thick * (1.0 - i.get("jitter_thickness") * r[0]);
         let opacity = opacity * (1.0 - i.get("jitter_opacity") * r[1]);
         if diameter < 0.05 || opacity <= 0.0 {
             return;
@@ -473,6 +512,10 @@ impl Stroke {
                 let (a, d) = (r[2] * std::f32::consts::TAU, spread * r[3].sqrt());
                 (x, y) = (x + a.cos() * d, y + a.sin() * d);
             }
+        }
+        // hard: on the pixel grid, as the brush's size falls (not with dots)
+        if hard && i.get("dot") == 0.0 {
+            (x, y) = on_grid(x, y, self.size());
         }
         let mut angle = i.get("angle").to_radians()
             + i.get("jitter_angle") * std::f32::consts::PI * (2.0 * r[4] - 1.0)
@@ -493,7 +536,8 @@ impl Stroke {
             flow: i.get("pattern_opacity"),
             tip,
             texture: if brush.pictures[1].is_some() { i.get("texture_opacity").clamp(0.0, 1.0) } else { 0.0 },
-            threshold: if hard { HARD_THRESHOLD } else { 0.0 },
+            // only the hard round (or the attached pattern) is made hard: a blurred dab stays soft
+            threshold: if hard && (tip == 0 || tip == PATTERN_TIP) { HARD_THRESHOLD } else { 0.0 },
             ..Dab::default()
         };
         match i.kind() {
