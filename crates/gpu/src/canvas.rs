@@ -2415,6 +2415,52 @@ struct Veil {
     hole: Vec<[f32; 2]>,
 }
 
+/// The brush cursor's outline on the GPU (see [`Canvas::set_cursor_outline`]): its segments, each
+/// its two ends (target pixels), as instances; the uniform its shader takes with the canvas's
+/// own; and the line's width.
+struct CursorOutline {
+    segments: Vec<[f32; 4]>,
+    /// Room for this many segments in `buffer`.
+    room: u64,
+    buffer: wgpu::Buffer,
+    width: f32,
+    uniform: wgpu::Buffer,
+    uniform_bind: wgpu::BindGroup,
+}
+
+/// The most segments a brush cursor's outline is drawn with: past them the rest are left out.
+pub const CURSOR_SEGMENTS_MOST: usize = 8192;
+
+/// What the brush cursor's shader is told (`CursorUniform` in display.wgsl): the map from target
+/// pixels to the canvas's 0..1 (a, b, c, d, then e, f, and the line's half width), 2 / the
+/// target's width and height, and the colour round the canvas (sRGB).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CursorUniform {
+    m0: [f32; 4],
+    m1: [f32; 4],
+    size: [f32; 4],
+    surround: [f32; 4],
+}
+
+/// The segments of closed `loops` of points (each closed back to its first), those with a point
+/// that isn't finite left out, at most [`CURSOR_SEGMENTS_MOST`]: two ends each.
+fn cursor_segments(loops: &[Vec<[f32; 2]>]) -> Vec<[f32; 4]> {
+    let finite = |p: &[f32; 2]| p[0].is_finite() && p[1].is_finite();
+    let mut out = Vec::new();
+    for points in loops.iter().filter(|l| l.len() >= 2 && l.iter().all(finite)) {
+        let closing = (points.len() >= 3).then(|| (points.last(), points.first()));
+        let ends = points.windows(2).map(|w| (w.first(), w.get(1))).chain(closing);
+        for (a, b) in ends {
+            if let (Some(a), Some(b)) = (a, b) {
+                out.push([a[0], a[1], b[0], b[1]]);
+            }
+        }
+    }
+    out.truncate(CURSOR_SEGMENTS_MOST);
+    out
+}
+
 /// Part of the canvas drawn again at the target's resolution, shown over it in its place (see
 /// [`Canvas::set_sharp`]).
 struct Sharp {
@@ -4186,6 +4232,10 @@ pub(crate) struct Pipelines {
     /// groups with it.
     veil_layout: wgpu::BindGroupLayout,
     veil_pipeline_layout: wgpu::PipelineLayout,
+    /// The brush cursor's outline (see [`Canvas::set_cursor_outline`]): its uniform, and the
+    /// display's groups with it.
+    cursor_layout: wgpu::BindGroupLayout,
+    cursor_pipeline_layout: wgpu::PipelineLayout,
     /// The pipeline cache they are made with, kept between runs (see `kept`): the screen's
     /// pipelines, made as a window first shows a canvas, as well.
     cache: Option<wgpu::PipelineCache>,
@@ -4209,6 +4259,8 @@ struct ScreenPipelines {
     veil: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     /// The line round the canvas.
     border: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    /// The brush cursor's outline.
+    cursor: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
 }
 
 pub struct Canvas {
@@ -4595,6 +4647,9 @@ pub struct Canvas {
     /// Part of the composite kept as it was, drawn over the canvas but for a hole (see
     /// [`Canvas::veil_begin`]).
     veil: Option<Veil>,
+    /// The brush cursor's outline drawn over the window's own view (see
+    /// [`Canvas::set_cursor_outline`]), once one has been set.
+    cursor_outline: Option<CursorOutline>,
     /// A colour shown filling what is selected on a layer (see [`Canvas::set_fill_preview`]).
     fill_preview: Option<FillPreview>,
     /// The line where the selection fades out to a tenth shows (see
@@ -5148,6 +5203,7 @@ impl Canvas {
             held: None,
             held_quietly: false,
             veil: None,
+            cursor_outline: None,
             fill_preview: None,
             selection_edge: false,
             steps_made: 0,
@@ -8042,6 +8098,54 @@ impl Canvas {
     /// The veil goes: the canvas shows as it is.
     pub fn veil_end(&mut self) {
         self.veil = None;
+    }
+
+    /// The brush cursor's outline from now on, drawn over the canvas on the window's own view
+    /// (a target that is [`Target::traced`]; never on a second display, a loupe or a picture read
+    /// back) so that it shows over any paint: each of its pixels takes 1 - v² of the value v
+    /// shown under it, each channel, as the screen holds it (sRGB-encoded, 0..1), so it is white
+    /// over black and near-black over white. `loops`: closed loops of points, target pixels;
+    /// `width`: the line's width, target pixels. No loop of two points or more, or no width: none
+    /// shows, and the frames are as they were without it.
+    pub fn set_cursor_outline(&mut self, gpu: &Gpu, loops: &[Vec<[f32; 2]>], width: f32) {
+        let width = if width.is_finite() { width.clamp(0.0, 64.0) } else { 0.0 };
+        let segments = if width > 0.0 { cursor_segments(loops) } else { Vec::new() };
+        if let Some(outline) = self.cursor_outline.as_mut() {
+            if outline.segments == segments && outline.width == width {
+                return;
+            }
+            if segments.len() as u64 <= outline.room {
+                gpu.queue.write_buffer(&outline.buffer, 0, bytemuck::cast_slice(&segments));
+                outline.segments = segments;
+                outline.width = width;
+                return;
+            }
+        }
+        if segments.is_empty() && self.cursor_outline.is_none() {
+            return;
+        }
+        let device = &gpu.device;
+        // room to grow into, so that a cursor changing shape seldom makes another
+        let room = (segments.len() as u64).next_power_of_two().max(64);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cursor outline"),
+            size: room * size_of::<[f32; 4]>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&segments));
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cursor outline"),
+            size: size_of::<CursorUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniform_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cursor outline"),
+            layout: &self.pipelines.cursor_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() }],
+        });
+        self.cursor_outline = Some(CursorOutline { segments, room, buffer, width, uniform, uniform_bind });
     }
 
     /// The rectangle a veil is kept for, while there is one.
@@ -11278,6 +11382,29 @@ impl Canvas {
                 cells: VeilCells::of(r, &veil.hole, margin).packed(),
             };
             gpu.queue.write_buffer(&veil.uniform, 0, bytemuck::bytes_of(&uniform));
+        }
+        // the brush cursor's outline: where the canvas is under the target's pixels, for its shader
+        let outlined = target.as_ref().filter(|t| t.traced).zip(self.cursor_outline.as_ref());
+        if let Some((target, outline)) = outlined.filter(|(_, o)| !o.segments.is_empty()) {
+            let unit_to_canvas = Affine { a: self.width as f32, b: 0.0, c: 0.0, d: self.height as f32, e: 0.0, f: 0.0 };
+            // (a map that can't be turned back: the canvas is nowhere, the surround all round)
+            let from_screen = unit_to_canvas.then(target.to_screen).inverse().unwrap_or(Affine {
+                a: 0.0,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+                e: -1.0,
+                f: -1.0,
+            });
+            let (w, h) = (target.size.0.max(1) as f32, target.size.1.max(1) as f32);
+            let s = target.surround;
+            let uniform = CursorUniform {
+                m0: [from_screen.a, from_screen.b, from_screen.c, from_screen.d],
+                m1: [from_screen.e, from_screen.f, outline.width * 0.5, 0.0],
+                size: [2.0 / w, 2.0 / h, 0.0, 0.0],
+                surround: [s[0], s[1], s[2], 0.0],
+            };
+            gpu.queue.write_buffer(&outline.uniform, 0, bytemuck::bytes_of(&uniform));
         }
         if let Some(target) = target {
             // what the glass shows is worked out first: drawn in the display's own pass, a tiled
@@ -15152,6 +15279,7 @@ impl Canvas {
             stamp_layout,
             selection_module,
             veil_pipeline_layout,
+            cursor_pipeline_layout,
             ..
         } = &*self.pipelines;
         let kept = self.pipelines.cache.as_ref();
@@ -15167,6 +15295,7 @@ impl Canvas {
             frost,
             veil: veil_pipelines,
             border: border_pipelines,
+            cursor: cursor_pipelines,
             ..
         } = &mut self.screen;
         let (w, h) = (target.size.0.max(1) as f32, target.size.1.max(1) as f32);
@@ -15257,6 +15386,8 @@ impl Canvas {
             pass.draw(0..3, 0..1);
         }
         pass.set_pipeline(pipeline);
+        // (the brush cursor's outline reads the canvas as this shows it)
+        let canvas_offset = offset;
         // a little short of the mark still counts, for a zoom that lands just under it
         let crisp = target.to_screen.scale_factor() >= target.crisp_from * 0.999;
         // what it shows: the composite, or while traced what the screen shows of it
@@ -15478,6 +15609,54 @@ impl Canvas {
                 self.stamp_buffer.slice(u64::from(predicted.start) * size..u64::from(predicted.end) * size),
             );
             pass.draw(0..6, 0..predicted.end - predicted.start);
+        }
+
+        // the brush cursor's outline, on the window's own view: each of its pixels 1 - v² of what
+        // the canvas shows there (see `fs_cursor`)
+        let outline = self.cursor_outline.as_ref().filter(|o| target.traced && !o.segments.is_empty());
+        if let Some(outline) = outline {
+            let pipeline = cursor_pipelines.entry(target.format).or_insert_with(|| {
+                crate::render_pipeline(
+                    device,
+                    &wgpu::RenderPipelineDescriptor {
+                        label: Some("cursor outline"),
+                        layout: Some(cursor_pipeline_layout),
+                        vertex: wgpu::VertexState {
+                            module: display_module,
+                            entry_point: Some("vs_cursor"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(wgpu::VertexBufferLayout {
+                                array_stride: size_of::<[f32; 4]>() as u64,
+                                step_mode: wgpu::VertexStepMode::Instance,
+                                attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+                            })],
+                        },
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: display_module,
+                            entry_point: Some("fs_cursor"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: target.format,
+                                blend: Some(PREMULTIPLIED_OVER),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: kept,
+                    },
+                )
+            });
+            let n = outline.segments.len() as u32;
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, if crisp { crisp_bind } else { smooth_bind }, &[]);
+            pass.set_bind_group(1, &self.uniform_bind, &[canvas_offset]);
+            pass.set_bind_group(2, target.lut.map_or(&self.identity_lut, |l| &l.bind), &[]);
+            pass.set_bind_group(3, &outline.uniform_bind, &[]);
+            pass.set_vertex_buffer(0, outline.buffer.slice(..u64::from(n) * size_of::<[f32; 4]>() as u64));
+            pass.draw(0..6, 0..n);
         }
 
         // the glass, over everything
@@ -17082,6 +17261,24 @@ impl Pipelines {
         });
         let veil_pipeline_layout =
             layout("veil", &[Some(&sampled_layout), Some(&uniform_layout), Some(&lut_layout), Some(&veil_layout)]);
+        // (bound at 1: the veil's uniform has 0 of the same group in the same shader)
+        let cursor_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cursor outline"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(size_of::<CursorUniform>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let cursor_pipeline_layout = layout(
+            "cursor outline",
+            &[Some(&sampled_layout), Some(&uniform_layout), Some(&lut_layout), Some(&cursor_layout)],
+        );
         // a transform's copy, its sampler and the selection
         let transform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("transform source"),
@@ -17648,6 +17845,8 @@ impl Pipelines {
             backdrop_module,
             veil_layout,
             veil_pipeline_layout,
+            cursor_layout,
+            cursor_pipeline_layout,
             cache,
             store: OnceLock::new(),
         }
@@ -20003,7 +20202,7 @@ mod tests {
             assert!(!by_derivatives(f), "{:?} takes derivatives", f.name);
         }
         let entries: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
-        for name in ["fs_display", "fs_display_table", "fs_border", "fs_veil", "vs_display"] {
+        for name in ["fs_display", "fs_display_table", "fs_border", "fs_veil", "vs_display", "vs_cursor", "fs_cursor"] {
             assert!(entries.contains(&name), "{name} is gone");
         }
         for entry in &module.entry_points {
@@ -20033,6 +20232,8 @@ mod tests {
         assert!(!reads_table("fs_border"), "the line round the canvas reads the table");
         assert!(reads_table("fs_display_table"), "the canvas through a table reads none");
         assert!(reads_table("fs_veil"), "the veil reads no table");
+        // (its pipeline binds the canvas's table, or one that changes nothing, as the veil's does)
+        assert!(reads_table("fs_cursor"), "the brush cursor's outline reads no table");
     }
 
     /// The canvas's display takes the average its zoom wants, each its own pipeline picked on the

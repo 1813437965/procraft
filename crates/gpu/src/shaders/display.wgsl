@@ -437,3 +437,85 @@ fn fs_thumb(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return sum / 16.0;
 }
+
+// ---- the brush cursor's outline: a line that shows over any paint ---------------------------
+// Each of its pixels takes 1 - v² of the value v shown under it, each channel, v as the screen
+// holds it (sRGB-encoded, 0..1): white over black, near-black over white, a light grey over a
+// dark one. v is worked out here from the composite as the canvas's own pipeline shows it (du is
+// the canvas's uniform: its map, colours, look and table), over the surround outside it, not read
+// from the target, so the maths are the same on a target that encodes sRGB itself as on one
+// that doesn't. The line is drawn a segment at a time (an instance each: its ends, target
+// pixels), each a quad round the segment reaching a pixel past the line's half width; where two
+// overlap at a corner, the inside of the line is written the same by both.
+
+struct CursorUniform {
+    // target pixels to the canvas's 0..1: (a, b, c, d) ...
+    m0: vec4<f32>,
+    // ... (e, f), then the line's half width (target pixels)
+    m1: vec4<f32>,
+    // 2 / the target's width, 2 / its height
+    size: vec4<f32>,
+    // the colour round the canvas (sRGB)
+    surround: vec4<f32>,
+}
+
+@group(3) @binding(1) var<uniform> cu: CursorUniform;
+
+struct CursorOut {
+    @builtin(position) pos: vec4<f32>,
+    // how far along the segment from its start and how far across it (target pixels), then its
+    // length
+    @location(0) local: vec3<f32>,
+    // where it is on the canvas (its 0..1)
+    @location(1) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_cursor(@builtin(vertex_index) vi: u32, @location(0) ends: vec4<f32>) -> CursorOut {
+    let d = ends.zw - ends.xy;
+    let len = length(d);
+    var dir = vec2<f32>(1.0, 0.0);
+    if (len > 1e-6) {
+        dir = d / len;
+    }
+    let normal = vec2<f32>(-dir.y, dir.x);
+    let reach = cu.m1.z + 1.0;
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let k = corners[vi % 6u];
+    let along = mix(-reach, len + reach, k.x);
+    let across = k.y * reach;
+    let p = ends.xy + dir * along + normal * across;
+    var o: CursorOut;
+    o.pos = vec4<f32>(p.x * cu.size.x - 1.0, 1.0 - p.y * cu.size.y, 0.0, 1.0);
+    o.local = vec3<f32>(along, across, len);
+    o.uv = vec2<f32>(cu.m0.x * p.x + cu.m0.z * p.y + cu.m1.x, cu.m0.y * p.x + cu.m0.w * p.y + cu.m1.y);
+    return o;
+}
+
+@fragment
+fn fs_cursor(i: CursorOut) -> @location(0) vec4<f32> {
+    // the share of this pixel the line covers, by how far its middle is from the segment
+    let off = vec2<f32>(i.local.x - clamp(i.local.x, 0.0, i.local.z), i.local.y);
+    let cover = clamp(cu.m1.z + 0.5 - length(off), 0.0, 1.0);
+    if (cover <= 0.0) {
+        discard;
+    }
+    // what the target shows here, as it holds it: the canvas over the surround (its edge smoothed
+    // as the canvas's own is; past an edge drawn exactly, the surround alone)
+    let surround = encoded(cu.surround.rgb, 1.0);
+    let inside = all(i.uv >= vec2<f32>(0.0)) && all(i.uv <= vec2<f32>(1.0));
+    var k = edge_cover(i.uv);
+    if (du.edge.z <= 0.5 && !inside) {
+        k = 0.0;
+    }
+    let c = shown_table(textureSampleLevel(composite, smp, clamp(i.uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0)) * k;
+    var v = clamp(c.rgb + surround.rgb * (1.0 - c.a), vec3<f32>(0.0), vec3<f32>(1.0));
+    // as the screen's values
+    if (du.m1.z > 0.5) {
+        v = linear_to_srgb(v);
+    }
+    return encoded(vec3<f32>(1.0) - v * v, cover);
+}

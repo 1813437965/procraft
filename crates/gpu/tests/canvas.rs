@@ -9562,3 +9562,154 @@ fn a_slow_gpus_stamps_are_cut_into_short_pieces_and_come_out_alike() {
         assert!(whole == cut, "{name}: laid differently in short pieces");
     }
 }
+
+/// What the brush cursor's outline is checked over: a column of 10 target pixels each (sRGB),
+/// black to white through the greys measured under the phone's, and a colour.
+const UNDER_OUTLINE: [[u8; 3]; 8] =
+    [[0, 0, 0], [3, 3, 5], [0x3d; 3], [0x78; 3], [0x80; 3], [0xb8; 3], [255; 3], [40, 120, 200]];
+
+/// A canvas 80 x 20 in columns of [`UNDER_OUTLINE`] shown 1:1 at (0, 10) on a target of `format`
+/// 80 x 40, the surround (a dark grey) above and below it, `traced` (the window's own view or
+/// not), after the brush cursor's outlines `outlines` (loops and width, target pixels) were set
+/// one after another (none: never set). The target's pixels.
+fn outlined(gpu: &Gpu, format: wgpu::TextureFormat, traced: bool, outlines: &[(&[Vec<[f32; 2]>], f32)]) -> Vec<u8> {
+    let (width, height) = (80, 20);
+    let mut doc = Document::new(width, height);
+    let mut canvas = Canvas::new(gpu, &doc).unwrap();
+    let mut layer = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..height {
+        for x in 0..width {
+            let [r, g, b] = UNDER_OUTLINE[(x / 10) as usize];
+            layer.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    canvas.upload_layer(gpu, doc.current(), &layer).unwrap();
+    for &(loops, line) in outlines {
+        canvas.set_cursor_outline(gpu, loops, line);
+    }
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("outlined"),
+        size: wgpu::Extent3d { width: 80, height: 40, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let to_screen = procraft_engine::geom::Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 10.0 };
+    canvas.render(
+        gpu,
+        &mut doc,
+        Some(Target {
+            view: &view,
+            format,
+            size: (80, 40),
+            to_screen,
+            surround: [0.2, 0.2, 0.2],
+            grid: None,
+            selection: None,
+            backdrop: None,
+            convert: None,
+            lut: None,
+            crisp_from: f32::INFINITY,
+            look: None,
+            traced,
+        }),
+    );
+    read(gpu, &target, 80, 40)
+}
+
+/// Across the canvas's middle (rows 19 to 21, as 1 pt is 3 pixels on a 3x phone) and the
+/// surround above it (rows 3 to 5), each a straight loop of two points.
+fn outline_rows() -> Vec<Vec<[f32; 2]>> {
+    vec![vec![[0.0, 20.5], [80.0, 20.5]], vec![[0.0, 4.5], [80.0, 4.5]]]
+}
+
+/// Each of the outline's pixels in `on` is `ink` of the same pixel without it (`off`), each channel
+/// as stored (0..1 sRGB-encoded) within 2 levels, in the middle of each column of the canvas and
+/// over the surround; the rows either side of the line are as they were.
+fn check_outline(on: &[u8], off: &[u8], ink: fn(f32) -> f32, format: wgpu::TextureFormat) {
+    let mut worst = 0;
+    for y in [3, 4, 5, 19, 20, 21] {
+        for x in (0..8).map(|c| c * 10 + 5) {
+            let (got, under) = (pixel(on, 80, x, y), pixel(off, 80, x, y));
+            for k in 0..3 {
+                let want = (ink(f32::from(under[k]) / 255.0) * 255.0).round() as u8;
+                let miss = got[k].abs_diff(want);
+                worst = worst.max(miss);
+                assert!(miss <= 2, "{format:?} at ({x}, {y}): {got:?} over {under:?}, channel {k} wants {want}");
+            }
+        }
+    }
+    for y in [1, 7, 17, 23] {
+        for x in 0..80 {
+            assert_eq!(pixel(on, 80, x, y), pixel(off, 80, x, y), "{format:?} at ({x}, {y}): beside the line");
+        }
+    }
+    println!("{format:?}: the outline within {worst} levels of 1 - v² over every grey and the surround");
+}
+
+/// The phone's brush cursor: a 1-pt line each of whose pixels is 1 - v² of the value v shown
+/// under it, each channel as the screen holds it (sRGB-encoded): white over black (#FEFEFE over
+/// #030305), #F0 over #3D, #C6 over #78, #7A over #B8, near-black over white. The same maths on a
+/// target that encodes sRGB itself, and over the surround as over the canvas.
+#[test]
+fn the_brush_cursor_s_outline_is_one_less_the_square_of_what_it_crosses() {
+    let Some(gpu) = gpu() else { return };
+    let _check = NoErrors(&gpu);
+    let rows = outline_rows();
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let off = outlined(&gpu, format, true, &[]);
+        let on = outlined(&gpu, format, true, &[(&rows, 3.0)]);
+        check_outline(&on, &off, |v| 1.0 - v * v, format);
+        // the measured ones, as read on the phone (±2 levels of what the maths give)
+        let at = |column: u32| pixel(&on, 80, column * 10 + 5, 20);
+        assert!(at(1).iter().take(3).all(|&c| c >= 0xFC), "{format:?} over #030305: {:?}", at(1));
+        assert!(at(3).iter().take(3).all(|&c| c.abs_diff(0xC6) <= 2), "{format:?} over #78: {:?}", at(3));
+        assert!(at(5).iter().take(3).all(|&c| c.abs_diff(0x7A) <= 2), "{format:?} over #B8: {:?}", at(5));
+        assert!(at(6).iter().take(3).all(|&c| c <= 2), "{format:?} over white: {:?}", at(6));
+    }
+}
+
+/// The check above tells the screen's values from light's: the same outline held to 1 - L² of
+/// the linear light L under it fails over the greys on a target that encodes sRGB itself.
+#[test]
+#[should_panic(expected = "wants")]
+fn the_brush_cursor_s_outline_is_not_worked_out_in_linear_light() {
+    let Some(gpu) = gpu() else { panic!("no GPU: wants one") };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let rows = outline_rows();
+    let off = outlined(&gpu, format, true, &[]);
+    let on = outlined(&gpu, format, true, &[(&rows, 3.0)]);
+    check_outline(
+        &on,
+        &off,
+        |v| {
+            let l = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            let l = 1.0 - l * l;
+            if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
+        },
+        format,
+    );
+}
+
+/// With no outline set, or one set and taken away again, or one on a target that isn't the
+/// window's own view (a second display, a picture read back), the frames are byte for byte as
+/// they were before the outline was made.
+#[test]
+fn without_the_brush_cursor_s_outline_the_frames_are_as_they_were() {
+    let Some(gpu) = gpu() else { return };
+    let _check = NoErrors(&gpu);
+    let rows = outline_rows();
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let never = outlined(&gpu, format, true, &[]);
+        assert_eq!(outlined(&gpu, format, true, &[(&rows, 3.0), (&[], 3.0)]), never, "{format:?}: taken away");
+        assert_eq!(outlined(&gpu, format, true, &[(&rows, 0.0)]), never, "{format:?}: no width");
+        let bad = vec![vec![[f32::NAN, 1.0], [3.0, 4.0]]];
+        assert_eq!(outlined(&gpu, format, true, &[(&bad, 3.0)]), never, "{format:?}: a point not finite");
+        assert_eq!(outlined(&gpu, format, false, &[(&rows, 3.0)]), never, "{format:?}: not the window's view");
+        assert_ne!(outlined(&gpu, format, true, &[(&rows, 3.0)]), never, "{format:?}: shown");
+    }
+}
