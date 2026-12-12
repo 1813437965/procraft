@@ -4410,6 +4410,30 @@ impl CanvasSession {
         self.shared.frame(&mut st);
     }
 
+    /// Zooms to `share` of the fitted size (the phone's Add text: 0.633, the canvas 246.7 points
+    /// of its 390 across), the canvas's middle in the window's middle, turned as fitting turns
+    /// it, settling into place as [`CanvasSession::settle_to_fit`] does. Returns the view it
+    /// settles to, as [`CanvasSession::view_matrix`] gives it; nothing for a share that isn't one.
+    pub fn settle_to_fit_share(&self, share: f32) -> Vec<f32> {
+        let mut st = self.shared.lock();
+        if !(share.is_finite() && share > 0.0) {
+            return Vec::new();
+        }
+        let fitted = st.fitted_view();
+        let middle = Vec2::new(st.doc.width() as f32 / 2.0, st.doc.height() as f32 / 2.0);
+        let Some(to) = View::centred(middle, fitted.zoom() * share, fitted.rotation(), st.window_size) else {
+            return Vec::new();
+        };
+        st.view_motion =
+            st.view.map(|from| ViewMotion { from, to, start: std::time::Instant::now(), curve: ViewCurve::Settle });
+        if st.view_motion.is_none() {
+            st.view = Some(to);
+        }
+        self.shared.frame(&mut st);
+        let m = to.to_screen();
+        vec![m.a, m.b, m.c, m.d, m.e, m.f]
+    }
+
     /// Turns the canvas back upright about the middle of the window, keeping its zoom and what is
     /// in the middle, settling into place as [`CanvasSession::settle_to_fit`] does. False if it
     /// already was upright.

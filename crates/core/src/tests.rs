@@ -21544,6 +21544,42 @@ fn new_text_is_sized_and_placed_as_it_looks_on_screen() {
     assert!((next.size - 128.0).abs() < 1e-3);
 }
 
+#[test]
+fn the_phone_s_add_text_zooms_out_and_new_text_is_sized_for_where_the_view_goes() {
+    // a 2048-pixel square on a 390 x 844 point phone, three pixels a point: fitted across, y 227-617
+    let (side, screen) = (2048u32, (1170u32, 2532u32));
+    let s = CanvasSession::new(side, side);
+    {
+        let mut st = s.shared.lock();
+        st.window_size = screen;
+        st.view = Some(st.fitted_view());
+    }
+    let pt = |px: f32| px / 3.0;
+    let fitted = s.view_matrix();
+    assert!((pt(fitted[0] * 2048.0) - 390.0).abs() < 0.01 && (pt(fitted[5]) - 227.0).abs() < 0.01, "{fitted:?}");
+    // zoomed out to 246.7 of the 390 points, centred on the screen's middle (195, 422): measured
+    // x 72-318.7, y 298.3-545
+    let to = s.settle_to_fit_share(246.7 / 390.0);
+    let shown = pt(to[0] * 2048.0);
+    println!("canvas {shown:.2} pt square at ({:.2}, {:.2})", pt(to[4]), pt(to[5]));
+    assert!((shown - 246.7).abs() < 0.01, "{shown}");
+    assert!((pt(to[4]) - 71.65).abs() < 0.01 && (pt(to[5]) - 298.65).abs() < 0.01, "{to:?}");
+    assert!((pt(to[4]) - 72.0).abs() < 0.5 && (pt(to[5]) - 298.3).abs() < 0.5);
+    // new text placed while it settles is sized for the view it goes to: the 310-point box is
+    // 2574 canvas pixels across (measured x -266 to 2308), centred across the canvas
+    let t = s.new_text_placed(text_info("Text"), 1170.0, 2532.0, 3.0 * 0.6345);
+    println!("box {:.1} px wide from {:.1}", t.width, t.x);
+    assert!((t.width - 2574.0).abs() < 4.0, "{}", t.width);
+    assert!((t.x + 266.0).abs() < 4.0 && (t.x + t.width / 2.0 - 1024.0).abs() < 0.01, "{}", t.x);
+    // settled, it stays there
+    std::thread::sleep(std::time::Duration::from_secs_f32(s.view_settle_seconds()));
+    s.shared.lock().step_view_motion();
+    assert_eq!(s.view_matrix(), to);
+    // a share that isn't one does nothing
+    assert!(s.settle_to_fit_share(f32::NAN).is_empty() && s.settle_to_fit_share(0.0).is_empty());
+    assert_eq!(s.view_matrix(), to);
+}
+
 /// On request (`CROSS_OUT=path.png`, `CROSS_FILE=brush file`, `CROSS_SIZE` slider): the brush
 /// paints an orange stroke across and a cyan one down through it, as a side-by-side check.
 #[test]

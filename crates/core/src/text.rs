@@ -289,11 +289,13 @@ impl CanvasSession {
     /// `base` (its words and look) placed as new text in a window `width` × `height` pixels,
     /// `density` pixels a point: its letters and box sized so they look the same at any zoom,
     /// the box centred across the window, its middle a quarter of the way down, kept on the
-    /// canvas.
+    /// canvas. A view still settling is taken where it is going.
     pub fn new_text_placed(&self, base: TextInfo, width: f32, height: f32, density: f32) -> TextInfo {
-        let m = self.view_matrix();
-        let [a, b, c, d, e, f] =
-            <[f32; 6]>::try_from(m.get(..6).unwrap_or_default()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let m = {
+            let st = self.shared.lock();
+            st.view_motion.as_ref().map(|m| m.to).or(st.view).map_or(Affine::IDENTITY, |v| v.to_screen())
+        };
+        let [a, b, c, d, e, f] = [m.a, m.b, m.c, m.d, m.e, m.f];
         // canvas pixels a window point, at the view's zoom (turned or not)
         let shown = a.hypot(b).max(1e-6);
         let per_point = density.max(0.1) / shown;
