@@ -547,6 +547,38 @@ mod tests {
         assert!(matches!(studio.panel().1[group + 1], Does::Blend(3)));
     }
 
+    /// A brush an older version wrote takes a touch on each of its sliders, page by page, the ends'
+    /// durations among them (it has no place for them until it grows into 14.1's layout): the
+    /// brush, and the page shown again, say what the touch set.
+    #[test]
+    fn an_older_brush_s_sliders_each_keep_what_a_touch_sets() {
+        use crate::format::tests::{FRESH_A, FRESH_B, OLDER, chunk, older};
+        for (version, after_name) in OLDER {
+            let ibis = crate::format::Ibis::read(version, older(&chunk(0, "", &[], FRESH_A, FRESH_B), after_name));
+            let brush = load(&data_of(&ibis.unwrap(), &[None, None, None])).unwrap();
+            let mut touched = Vec::new();
+            for page in 0..PAGES.len() {
+                let mut studio = Studio { brush: Some(brush.clone()), page, ..Studio::default() };
+                let (rows, does) = studio.panel();
+                studio.rows = does.clone();
+                for (row, d) in does.iter().enumerate() {
+                    let Does::Setting(key) = *d else { continue };
+                    let [least, most] = ["least", "most"].map(|k| rows[row][k].as_f64().unwrap() as f32);
+                    let to = least + (most - least) * 0.37;
+                    studio.touched(row, to);
+                    let now = studio.brush.as_ref().unwrap().ibis.get(key);
+                    let shown = studio.panel().0[row]["value"].as_f64().unwrap() as f32;
+                    assert!(
+                        (now - to).abs() < 1e-3 && (shown - to).abs() < 1e-3,
+                        "{version}: {key} {now}, {shown} for {to}"
+                    );
+                    touched.push(key);
+                }
+            }
+            assert!(touched.contains(&"start_duration") && touched.contains(&"end_duration"), "{touched:?}");
+        }
+    }
+
     #[test]
     fn a_picture_is_named_after_its_brush_and_never_over_another() {
         assert_eq!(file_stem("Pen: hard/soft"), "Pen_ hard_soft");

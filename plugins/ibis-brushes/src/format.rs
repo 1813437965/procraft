@@ -111,6 +111,8 @@ const BLUR_SHAPE_AT: usize = 34;
 const SWITCHES_B_AT: usize = 82;
 /// Where the curves start, after the name (16 bytes from 13.0 before them).
 const CURVES_AT: usize = 102;
+/// The version whose brushes end with the eight numbers [`At::Late`] places are among.
+const LATE_VERSION: u32 = 140100;
 
 /// Switches A (the u32 at 0x38) and B (after the seven numbers past the blur shape), by bit.
 pub mod switch {
@@ -238,6 +240,48 @@ impl Ibis {
         self.data.len().saturating_sub(4)
     }
 
+    /// The brush as 14.1 keeps it, for one an older version wrote: its chunk carried on with each
+    /// part it ends before as a fresh brush has it (13.0's 16 bytes, 14.0's two straight curves and
+    /// the word after them, 14.1's eight numbers at what [`Ibis::get`] reads without them), so it
+    /// reads and draws as before and every setting has a place. None when it has them already, or
+    /// when it ends where no version's brush ends (before 13.0 they end 86 bytes after the name,
+    /// in 13 at the curves, in 14.0 a word after them).
+    fn grown(&self) -> Option<Ibis> {
+        if self.late_at.is_some() {
+            return None;
+        }
+        let (end, curves_at) = (self.end(), self.name_end + CURVES_AT);
+        let curves_end = curves_at + self.curves.iter().map(|c| 4 + 8 * c.len()).sum::<usize>();
+        let mut tail = Vec::new();
+        if self.curves.is_empty() && (end == curves_at - 16 || end == curves_at) {
+            if end < curves_at {
+                tail.extend_from_slice(&[0; 16]);
+            }
+            for _ in 0..2 {
+                tail.extend_from_slice(&2_u32.to_be_bytes());
+                // (0, 0) to (1, 1), each point's height kept upside down
+                for v in [0.0_f32, 1.0, 1.0, 0.0] {
+                    tail.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            tail.extend_from_slice(&[0; 4]);
+        } else if self.curves.len() == 2 && end == curves_end {
+            tail.extend_from_slice(&[0; 4]);
+        } else if !(self.curves.len() == 2 && end == curves_end + 4) {
+            return None;
+        }
+        for i in 0..8 {
+            let missing = SETTINGS.iter().find(|s| s.at == At::Late(i)).map_or(0.0, |s| s.missing);
+            tail.extend_from_slice(&missing.to_be_bytes());
+        }
+        let mut d = self.data.get(..end)?.to_vec();
+        d.extend_from_slice(&tail);
+        let length = i32::try_from(d.len() - 8).ok()?;
+        d[4..8].copy_from_slice(&length.to_be_bytes());
+        d.extend_from_slice(&(-(length + 8)).to_be_bytes());
+        Ibis::read(self.version.max(LATE_VERSION), d).filter(|b| b.late_at.is_some())
+    }
+
     fn place(&self, at: At) -> Option<usize> {
         let place = match at {
             At::Fixed(o) => o,
@@ -253,9 +297,17 @@ impl Ibis {
         self.place(s.at).and_then(|p| f32_at(&self.data, p)).unwrap_or(s.missing)
     }
 
-    /// Sets setting `key` to `value`, within its range; whether the code has a place for it.
+    /// Sets setting `key` to `value`, within its range; whether the code has a place for it. One of
+    /// 14.1's numbers set on a brush an older version wrote carries the brush on to 14.1's layout
+    /// first ([`Ibis::grown`]), as the app keeps an older brush once it is changed.
     pub fn set(&mut self, key: &str, value: f32) -> bool {
         let Some(s) = SETTINGS.iter().find(|s| s.key == key) else { return false };
+        if matches!(s.at, At::Late(_))
+            && self.late_at.is_none()
+            && let Some(grown) = self.grown()
+        {
+            *self = grown;
+        }
         let Some(p) = self.place(s.at) else { return false };
         let v = if value.is_finite() { value.clamp(s.least, s.most) } else { s.missing };
         self.data[p..p + 4].copy_from_slice(&v.to_be_bytes());
@@ -458,6 +510,55 @@ pub mod tests {
     /// A fresh copy's switches: anti-aliasing and constant opacity among them; B's bit 9.
     pub const FRESH_A: u32 = 0xa820_021d;
     pub const FRESH_B: u32 = 0x200;
+
+    /// Chunk `d` as a version before 14.1 writes it: cut `after_name` bytes after its name, its
+    /// lengths made right.
+    pub fn older(d: &[u8], after_name: usize) -> Vec<u8> {
+        let count = usize::from(be16(d, NAME_AT).unwrap());
+        let name_end = NAME_AT + 2 + count + if count > 0 { 2 } else { 0 };
+        let mut d = d[..name_end + after_name].to_vec();
+        let length = d.len() as i32 - 8;
+        d[4..8].copy_from_slice(&length.to_be_bytes());
+        d.extend_from_slice(&(-(length + 8)).to_be_bytes());
+        d
+    }
+
+    /// Where the brushes of versions before 14.1 end after their name, as the codes users shared
+    /// do: 86 bytes on (8.0 to 12.1), 102 (13.1), 146 (14.0: the curves and a word).
+    pub const OLDER: [(u32, usize); 3] = [(120101, 86), (130109, 102), (140002, 146)];
+
+    /// A brush an older version wrote has no place for 14.1's numbers (its ends' durations, its
+    /// fade's lengths): setting one carries it on to 14.1's layout, the very bytes a fresh 14.1
+    /// brush has but for the number set, every other setting read as before and its curves off as
+    /// they were. Any other setting leaves its layout alone, and so does a chunk that ends where no
+    /// version's brush ends.
+    #[test]
+    fn an_older_brush_takes_fourteen_one_s_numbers_grown_into_its_layout() {
+        let fresh = chunk(0, "", &[], FRESH_A, FRESH_B);
+        for (version, after_name) in OLDER {
+            let old = Ibis::read(version, older(&fresh, after_name)).unwrap();
+            assert_eq!((old.late_at, old.get("end_duration")), (None, 1.0), "{version}");
+            for (key, i, v) in [("end_duration", 1, 1.43), ("start_duration", 0, 2.5), ("fade_end_length", 6, 0.75)] {
+                let mut b = old.clone();
+                assert!(b.set(key, v), "{version}: {key}");
+                assert_eq!((b.get(key), b.version), (v, 140100), "{version}: {key}");
+                assert_eq!(b.data, chunk(0, "", &[(At::Late(i), v)], FRESH_A, FRESH_B), "{version}: {key}");
+                for s in SETTINGS.iter().filter(|s| s.key != key) {
+                    assert_eq!(b.get(s.key).to_bits(), old.get(s.key).to_bits(), "{version}: {key} moved {}", s.key);
+                }
+                assert_eq!((b.switches(), b.switches_b()), (old.switches(), old.switches_b()));
+                assert_eq!((b.curve(0), b.curve(1)), (None, None), "{version}: its curves off");
+                assert_eq!(Ibis::read(b.version, b.data.clone()).as_ref(), Some(&b), "{version}: reads back");
+            }
+            let mut b = old.clone();
+            assert!(b.set("end_blur", 0.5));
+            assert_eq!((b.data.len(), b.version), (old.data.len(), version), "{version}: as it was laid out");
+        }
+        let odd = Ibis::read(130109, older(&fresh, 90)).unwrap();
+        let mut b = odd.clone();
+        assert!(!b.set("end_duration", 1.43));
+        assert_eq!(b, odd);
+    }
 
     #[test]
     fn each_setting_reads_from_where_the_app_puts_it_and_only_there() {
