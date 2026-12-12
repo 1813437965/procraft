@@ -434,7 +434,7 @@ private fun LibraryPage(vm: PocketViewModel, session: CanvasSession, rev: Int, s
                     if (swiped != null) {
                         swiped = null
                     } else {
-                        if (on) vm.open(Panel.Studio) else session.selectBrush(b.set, b.index)
+                        if (on) vm.open(Panel.Studio) else vm.selectBrush(b.set, b.index)
                         vm.changed()
                     }
                 }

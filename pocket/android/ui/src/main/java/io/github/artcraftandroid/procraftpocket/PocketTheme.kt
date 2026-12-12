@@ -352,6 +352,11 @@ class PocketPrefs(context: Context) {
         get() = prefs.getBoolean(QUICK_MENU, false)
         set(on) = prefs.edit().putBoolean(QUICK_MENU, on).apply()
 
+    /** QuickShape on a stroke held still (QuickMenu's "QuickShape" button turns it off and on); on at first. */
+    var quickShapeHold: Boolean
+        get() = prefs.getBoolean(QUICK_SHAPE_HOLD, true)
+        set(on) = prefs.edit().putBoolean(QUICK_SHAPE_HOLD, on).apply()
+
     /** QuickMenu's menus as the shared core keeps them (names and buttons); none kept: "QuickMenu 1" as it starts. */
     var quickMenus: String?
         get() = prefs.getString(QUICK_MENUS, null)
@@ -367,6 +372,7 @@ class PocketPrefs(context: Context) {
         const val QUICK_MENU = "quick_menu"
         const val QUICK_MENUS = "quick_menus"
         const val QUICK_MENU_ACTIVE = "quick_menu_active"
+        const val QUICK_SHAPE_HOLD = "quickshape_hold"
         const val PROJECT_CANVAS = "project_canvas"
         const val BRUSH_CURSOR = "brush_cursor"
         const val LIGHT_INTERFACE = "light_interface"

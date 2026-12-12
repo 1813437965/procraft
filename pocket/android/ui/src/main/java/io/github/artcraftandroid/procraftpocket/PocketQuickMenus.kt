@@ -276,13 +276,15 @@ interface QuickCore {
     }
 }
 
-/** What a QuickMenu button runs in Pocket; [QuickRun.Nothing] for No Action and what Pocket has no feature for yet (DEVIATIONS). */
+/** What a QuickMenu button runs in Pocket; [QuickRun.Nothing] for No Action and what Pocket has no feature for yet (DEVIATIONS: Recolor). */
 enum class QuickRun {
     NewLayer, FlipHorizontal, FlipVertical, ClearLayer, MergeDown, DuplicateLayer, DeleteLayer, LayerVisibility,
     Copy, CopyCanvas, Cut, Paste, Clipboard, Undo, Redo, Paint, Smudge, Erase,
     Brushes, Layers, Colours, Adjustments, Selection, Transform, Adjustment, AddText,
     PressureSlider, ProjectCanvas, Reference, AnimationAssist, PageAssist, FullScreen, BrushScaling,
-    Guide2d, GuideIsometric, GuidePerspective, GuideSymmetry, Nothing,
+    Guide2d, GuideIsometric, GuidePerspective, GuideSymmetry,
+    ActualSize, AlphaLock, DrawingAssist, Eyedropper, FillLayer, LayerOpacity, NextFrame, PreviousFrame, OnionSkin,
+    PreviousBrush, PreviousColour, QuickShapeHold, QuickShapeStroke, SelectContents, Solo, Nothing,
 }
 
 /** What button action [a] runs (see [QuickRun]). */
@@ -323,6 +325,22 @@ fun quickRun(a: QuickAction): QuickRun = when (a) {
     QuickAction.GUIDE_ISOMETRIC -> QuickRun.GuideIsometric
     QuickAction.GUIDE_PERSPECTIVE -> QuickRun.GuidePerspective
     QuickAction.GUIDE_SYMMETRY -> QuickRun.GuideSymmetry
+    QuickAction.ACTUAL_SIZE -> QuickRun.ActualSize
+    QuickAction.ALPHA_LOCK -> QuickRun.AlphaLock
+    QuickAction.DRAWING_ASSIST -> QuickRun.DrawingAssist
+    QuickAction.EYEDROPPER -> QuickRun.Eyedropper
+    QuickAction.FILL_LAYER -> QuickRun.FillLayer
+    QuickAction.LAYER_OPACITY -> QuickRun.LayerOpacity
+    QuickAction.NEXT_FRAME -> QuickRun.NextFrame
+    QuickAction.PREVIOUS_FRAME -> QuickRun.PreviousFrame
+    QuickAction.ONION_SKIN -> QuickRun.OnionSkin
+    QuickAction.PREVIOUS_BRUSH -> QuickRun.PreviousBrush
+    QuickAction.SWAP_COLORS -> QuickRun.PreviousColour
+    // "QuickShape" turns QuickShape on a held stroke on or off; "QuickShape stroke" snaps the last stroke
+    QuickAction.QUICKSHAPE_ON -> QuickRun.QuickShapeHold
+    QuickAction.QUICKSHAPE -> QuickRun.QuickShapeStroke
+    QuickAction.SELECT_LAYER -> QuickRun.SelectContents
+    QuickAction.SOLO -> QuickRun.Solo
     QuickAction.LIQUIFY, QuickAction.CLONE, QuickAction.BLOOM, QuickAction.CHROMATIC_ABERRATION, QuickAction.COLOR_BALANCE,
     QuickAction.CURVES, QuickAction.GAUSSIAN_BLUR, QuickAction.GLITCH, QuickAction.GRADIENT_MAP, QuickAction.HALFTONE,
     QuickAction.HSB, QuickAction.MOTION_BLUR, QuickAction.NOISE, QuickAction.PERSPECTIVE_BLUR, QuickAction.SHARPEN -> QuickRun.Adjustment

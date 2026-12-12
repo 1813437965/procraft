@@ -297,11 +297,12 @@ class PocketQuickMenusTest {
         assertEquals(Adjustment.LIQUIFY, quickAdjustment(QuickAction.LIQUIFY) { null })
         assertEquals(Adjustment.CLONE, quickAdjustment(QuickAction.CLONE) { null })
         assertEquals(Adjustment.BLOOM, quickAdjustment(QuickAction.BLOOM) { Adjustment.BLOOM })
-        // the ones DEVIATIONS lists as doing nothing yet
-        val none = listOf(QuickAction.ACTUAL_SIZE, QuickAction.ALPHA_LOCK, QuickAction.EYEDROPPER, QuickAction.RECOLOR, QuickAction.SOLO)
-        assertTrue(none.all { quickRun(it) == QuickRun.Nothing })
+        // the one DEVIATIONS lists as doing nothing yet (the rest: PocketQuickActionsTest)
+        assertEquals(QuickRun.Nothing, quickRun(QuickAction.RECOLOR))
+        assertEquals(QuickRun.Solo, quickRun(QuickAction.SOLO))
         val deviations = File("../../DEVIATIONS.md").readText()
-        assertTrue(deviations.contains("Set Action lists what Pocket can't do yet"))
+        assertTrue(deviations.contains("Recolor does nothing yet"))
+        assertFalse(deviations.contains("Set Action lists what Pocket can't do yet"))
         assertFalse(deviations.contains("the list's \"+\" is drawn but adds nothing"))
         // a hold sets, a tap runs: the capsule reads the hold, the menu runs the button
         val ui = File("$dir/PocketQuickMenu.kt").readText()

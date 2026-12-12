@@ -66,12 +66,15 @@ differs on purpose, in plain words.
   interface over the canvas's own surface, which it can't read, so it stays near-black. Doing it
   the phone's way needs a new pass in the renderer (the brush's outline sent to it every frame and
   drawn over the picture with that blend), which is left for later.
-- **Set Action lists what Pocket can't do yet.** A button can be set to any of the phone's 56
-  actions, and its words change, but these do nothing yet when tapped: Actual size, Alpha Lock,
-  Drawing Assist, Eyedropper, Fill layer, Layer opacity, Next frame, Previous frame, Onion skin,
-  Previous brush, Previous color, QuickShape, QuickShape stroke, Recolor, Select layer contents and
-  Solo visibility. On a dark interface the name typed in place is white (the phone's dark typing
-  wasn't read).
+- **Recolor does nothing yet.** A QuickMenu button can be set to any of the phone's 56 actions and
+  each does its work, but Recolor: the phone's Recolor bar hasn't been measured. On a dark
+  interface a menu's name typed in place is white (the phone's dark typing wasn't read).
+- **Set Action's actions do what the tablet app's do where the phone's weren't watched.** Layer
+  opacity opens the Layers sheet on the layer's opacity over its blend modes (the tablet drags it
+  across the canvas); Eyedropper makes the next touch pick a colour under the held finger's ring;
+  Previous color chooses the paint tool and closes the panels; Solo visibility says so in the
+  message bar; Next and Previous frame stop at the ends; Onion skin turns them off and back to as
+  many; QuickShape turns a held stroke's snapping off and on, kept for next time.
 - **QuickMenu's list keeps one order.** A new menu goes at the top, as on the phone, and the list
   stays in that order; the phone sometimes showed the oldest first again on a new canvas.
 - **Project canvas shows on any presenting display.** With it on, a connected display (a cable,

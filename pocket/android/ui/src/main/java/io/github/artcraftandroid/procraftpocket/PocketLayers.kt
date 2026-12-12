@@ -200,6 +200,12 @@ fun LayersSheet(vm: PocketViewModel, session: CanvasSession) {
     val c = LocalPocketColors.current
     var detent by remember { mutableStateOf(Detent.Half) }
     var blend by remember { mutableStateOf<ULong?>(null) }
+    // Layer opacity's QuickMenu button: the layer's opacity over its blend modes at once
+    LaunchedEffect(vm.opacityAsked) {
+        val asked = vm.opacityAsked ?: return@LaunchedEffect
+        vm.opacityAsked = null
+        blend = asked
+    }
     var renaming by remember { mutableStateOf<ULong?>(null) }
     var swiped by remember { mutableStateOf<ULong?>(null) }
     var dragging by remember { mutableStateOf<ULong?>(null) }

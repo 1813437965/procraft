@@ -339,7 +339,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         val s = session ?: return
         if (a == io.github.artcraftandroid.procraft.core.QuickAction.BRUSHES && key != 0uL) {
             val b = s.quickBrush(key)
-            if (b != null && s.selectBrush(b.set, b.index)) {
+            if (b != null && chooseBrush(s, quickKept, b.set, b.index)) {
                 changed()
                 return
             }
@@ -364,12 +364,43 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         if (key == 0uL) quick.closeSetAction() else quick.pick(io.github.artcraftandroid.procraft.core.QuickAction.BRUSHES, key)
     }
 
+    /** What QuickMenu's buttons go back to: the brush before, the onion skin frames before they were turned off. */
+    val quickKept = QuickKept()
+
+    /** A brush chosen in the library: the one before kept for Previous brush. */
+    fun selectBrush(set: UInt, index: UInt): Boolean = session?.let { chooseBrush(it, quickKept, set, index) } == true
+
+    /** Layer opacity's button: the Layers sheet opens on this layer's opacity. */
+    var opacityAsked by mutableStateOf<ULong?>(null)
+
+    /** QuickShape on a stroke held still (QuickMenu's "QuickShape" turns it off and on); on at first. */
+    var quickShapeHold by mutableStateOf(prefs.quickShapeHold)
+        private set
+
     /** Does what QuickMenu's button set to [a] does (QuickMenu closed). What Pocket has no feature for yet does nothing (DEVIATIONS). */
     fun runQuick(a: io.github.artcraftandroid.procraft.core.QuickAction) {
         quick.close()
         val s = session ?: return
         val current = { s.layers().firstOrNull { it.current } }
-        when (quickRun(a)) {
+        val run = quickRun(a)
+        when (val after = quickCommand(run, s, quickKept) { now, mask -> colourHistory.swapPrevious(now, mask) }) {
+            QuickAfter.Nothing -> Unit
+            QuickAfter.Changed -> { changed(); return }
+            QuickAfter.ViewSettles -> { followView(); return }
+            QuickAfter.PickNext -> return
+            QuickAfter.Frame -> { stopPlaying(); frameOptionsOpen = false; changed(); return }
+            is QuickAfter.Opacity -> { opacityAsked = after.id; open(Panel.Layers); return }
+            // the message bar, as an undo says its step: "Solo visibility" then "on"
+            is QuickAfter.Told -> { say(after.words.substringBeforeLast(' '), after.words.substringAfterLast(' ')); changed(); return }
+            QuickAfter.PaintColour -> { open(null); changed(); return }
+            QuickAfter.ShapeHold -> {
+                quickShapeHold = !quickShapeHold
+                prefs.quickShapeHold = quickShapeHold
+                applyTouches(s)
+                return
+            }
+        }
+        when (run) {
             QuickRun.NewLayer -> s.addLayer()
             QuickRun.FlipHorizontal -> s.flipCanvas(true)
             QuickRun.FlipVertical -> s.flipCanvas(false)
@@ -411,7 +442,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             QuickRun.GuideIsometric -> { toggleGuideKind(GuideType.ISOMETRIC); return }
             QuickRun.GuidePerspective -> { toggleGuideKind(GuideType.PERSPECTIVE); return }
             QuickRun.GuideSymmetry -> { toggleGuideKind(GuideType.SYMMETRY); return }
-            QuickRun.Nothing -> return
+            // done above by the shared core's commands (nothing to do: no layer, frame or brush before)
+            else -> return
         }
         changed()
     }
@@ -901,7 +933,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyTouches(s: CanvasSession) {
-        s.setTouchSettings(pocketTouchSettings(delays))
+        s.setTouchSettings(pocketTouchSettings(delays, quickShapeHold))
         s.setSelectionVisibility(delays.maskVisibility)
     }
 
