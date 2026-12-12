@@ -107,13 +107,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Release APK and lint
         working-directory: android
-        run: ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+        run: ./gradlew --no-daemon :app:assembleFullRelease :app:lintFullRelease
       - name: Unit tests
         working-directory: android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest -Pprocraft.abis=x86_64
+        run: ./gradlew --no-daemon :app:testFullDebugUnitTest -Pprocraft.abis=x86_64
       - name: 16 KB pages
         run: |
-          apk=android/app/build/outputs/apk/release/app-release.apk
+          apk=android/app/build/outputs/apk/full/release/app-full-release.apk
           tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$tools/zipalign" -c -P 16 -v 4 "$apk" > /dev/null
           readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"

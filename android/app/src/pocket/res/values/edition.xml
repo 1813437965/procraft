@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ProCraft Pocket starts on the phone interface until the full one is picked in Prefs -->
+    <bool name="phone_interface_first">true</bool>
+    <string name="app_name">ProCraft Pocket</string>
+    <string name="widget_recent_description">Opens ProCraft Pocket at the artwork you worked on last.</string>
+    <color name="pocket_launcher_background">#FFFFFF</color>
+    <color name="pocket_launcher_mark">#2F6FDE</color>
+</resources>

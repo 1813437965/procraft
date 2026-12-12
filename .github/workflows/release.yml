@@ -166,8 +166,8 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           for build in arm64-v8a:arm64 armeabi-v7a:legacy-armeabi-v7a; do
-            ./gradlew --no-daemon :app:assembleRelease "-Pprocraft.abis=${build%:*}" "-Pprocraft.version=$VERSION"
-            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/procraft-$VERSION-android-${build#*:}.apk"
+            ./gradlew --no-daemon :app:assembleFullRelease "-Pprocraft.abis=${build%:*}" "-Pprocraft.version=$VERSION"
+            cp app/build/outputs/apk/full/release/app-full-release.apk "$GITHUB_WORKSPACE/dist/procraft-$VERSION-android-${build#*:}.apk"
           done
           # ProCraft Pocket, the phone app (pocket/, only in builds given -Pprocraft.pocket=true, so
           # the tablet's above have none of it): its own app ID and version, a nightly's date and

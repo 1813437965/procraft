@@ -11,4 +11,9 @@
     </style>
 
     <style name="Theme.ProCraft" parent="Base.Theme.ProCraft" />
+
+    <!-- the phone interface (PocketActivity): dark as it starts, its own colours drawn by it -->
+    <style name="Theme.ProCraftPocket" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF212121</item>
+    </style>
 </resources>

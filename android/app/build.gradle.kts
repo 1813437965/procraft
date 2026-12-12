@@ -25,20 +25,34 @@ val minApi = 26
 // the next release's higher code over it. The core's library is built with the same name
 // (PROCRAFT_APP_VERSION).
 val appVersion: String = providers.gradleProperty("procraft.version").get()
-val appVersionCode: Int = run {
+val appVersionCode: Int = versionCodeOf(appVersion, "procraft.version", "procraft.versionCode")
+
+// ProCraft Pocket, the same app under its own app ID, starting on the phone interface: its version
+// and code are numbered the same way, from ../pocket/android/version.properties or -Ppocket.version
+val pocketVersions = java.util.Properties().apply { file("../../pocket/android/version.properties").reader().use { load(it) } }
+fun pocketProperty(name: String): String? = providers.gradleProperty(name).orNull ?: pocketVersions.getProperty(name)
+val pocketVersion: String = requireNotNull(pocketProperty("pocket.version"))
+val pocketVersionCode: Int = versionCodeOf(pocketVersion, "pocket.version", "pocket.versionCode", pocketProperty("pocket.versionCode"))
+
+fun versionCodeOf(
+    appVersion: String,
+    versionName: String,
+    codeName: String,
+    listedCode: String? = providers.gradleProperty(codeName).orNull,
+): Int = run {
     val released = appVersion.replace(Regex("""-nightly\.\d{8}\.[1-9]\d*$"""), "")
     val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z-]+?(\.(\d+))?)?""").matchEntire(released)) {
-        "procraft.version $appVersion is not a version like 1.2.3, 1.2.3-beta or 1.2.3-beta.4"
+        "$versionName $appVersion is not a version like 1.2.3, 1.2.3-beta or 1.2.3-beta.4"
     }
     val (major, minor, patch) = m.groupValues.subList(1, 4).map { it.toInt() }
     val pre = if (m.groupValues[4].isEmpty()) null else m.groupValues[6].toIntOrNull() ?: 1
     require(minor < 100 && patch < 100 && (pre ?: 1) in 1..98) {
-        "procraft.version $appVersion: minor and patch must be under 100, and a pre-release's number 1 to 98"
+        "$versionName $appVersion: minor and patch must be under 100, and a pre-release's number 1 to 98"
     }
     val base = ((major * 100 + minor) * 100 + patch) * 100 + (pre ?: 99)
-    providers.gradleProperty("procraft.versionCode").orNull?.let { listed ->
+    listedCode?.let { listed ->
         require(listed.trim().toIntOrNull() == base) {
-            "gradle.properties: procraft.versionCode=$listed, but version $appVersion's is $base (set both before tagging)"
+            "$codeName=$listed, but version $appVersion's is $base (set both before tagging)"
         }
     }
     val abi = when (rustAbis.singleOrNull()) {
@@ -157,6 +171,30 @@ android {
         ndk { abiFilters.addAll(rustAbis) }
     }
 
+    // Both downloads carry both interfaces (the full one and the phone's, Pocket), from one source:
+    // they differ in app ID, name, icon, version and the interface a first start shows
+    // (bool/phone_interface_first, src/pocket/res)
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            isDefault = true
+        }
+        create("pocket") {
+            dimension = "edition"
+            applicationId = "io.github.artcraftandroid.procraftpocket"
+            versionCode = pocketVersionCode
+            versionName = pocketVersion
+        }
+    }
+    // the phone interface's screens (../pocket/android/ui), compiled here with the app rather than
+    // as their module: that module compiles its own copies of the app's helpers and the core's
+    // bindings, which would be in the app twice
+    sourceSets.getByName("main") {
+        java.srcDir("../../pocket/android/ui/src/main/java")
+        res.srcDir("../../pocket/android/ui/src/main/res")
+    }
+
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {
@@ -201,7 +239,7 @@ androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
         // the task's own appVersion hides the script's inside the block
-        val appVersionName = appVersion
+        val appVersionName = if (variant.flavorName == "pocket") pocketVersion else appVersion
         val cargoBuild = tasks.register<CargoNdkBuild>("cargoBuild$name") {
             group = "rust"
             description = "Builds libprocraft_core.so for $rustAbis"
@@ -234,6 +272,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    // the phone interface follows the app coming to the front and going away
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:${libs.versions.lifecycle.get()}")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)

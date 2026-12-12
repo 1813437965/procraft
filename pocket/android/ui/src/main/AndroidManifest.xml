@@ -4,7 +4,7 @@
     <application>
         <!-- files handed to other apps when shared (palettes, layers, artworks): from the cache's share folder only -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="io.github.artcraftandroid.procraftpocket.PocketShareProvider"
             android:authorities="${applicationId}.pocketshare"
             android:exported="false"
             android:grantUriPermissions="true">
