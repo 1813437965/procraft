@@ -91,6 +91,7 @@ mod hues;
 mod idle_tests;
 #[cfg(test)]
 mod import_tests;
+mod interface_choice;
 mod interface_size;
 mod kept_colours;
 mod keys;
@@ -328,6 +329,7 @@ pub use gradients::{GradientInfo, GradientStop, Gradients};
 pub use guide::{GuideInfo, GuideType, GuideUnit, SymmetryType};
 pub use history::{COLOUR_HOLD_MS, ColourHistory};
 pub use hues::{HueControl, RING_HUES, SLIDER_HUES, hue_at, hue_position, hue_stops};
+pub use interface_choice::{INTERFACE_CHOICE_FILE, InterfaceChoice, interface_choice, other_interface, set_interface_choice};
 pub use kept_colours::{COLOUR_WRITE_GAP_MS, FIRST_BRUSH_COLOUR, FIRST_MASK_COLOUR, FIRST_SECOND_COLOUR, KeptColours};
 pub use keys::{KEY_ZOOM, KeyCombo, KeyDrag, KeyShortcut, ShortcutGroup, ShortcutRow, key_shortcut, key_shortcut_list};
 pub use layer_bundle::{LayerBundle, LayerDrop};
