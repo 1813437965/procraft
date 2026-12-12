@@ -207,50 +207,6 @@ internal fun brushFileName(name: String, single: Boolean): String {
     return base + if (single) ".${CanvasViewModel.BRUSH_EXTENSION}" else ".${CanvasViewModel.BRUSH_SET_EXTENSION}"
 }
 
-/**
- * The file another app's brushes from a file called [name] wait in for a canvas to open: [stamp]
- * (to keep them in order), `-`, then the name's letters and digits in any script, its spaces, `_`,
- * `-` and `.` (anything else made `_`). Read again by that name, its ending still says what the
- * file is, to the brush engines plugins bring (a Krita bundle or preset) as when it came.
- */
-internal fun pendingBrushFileName(stamp: Long, name: String): String {
-    val kept = name.map { if (it.isLetterOrDigit() || it in " _-.") it else '_' }.joinToString("").trim()
-    return "$stamp-${kept.ifEmpty { "Imported" }}"
-}
-
-/**
- * What the name of a brush file waiting for a canvas begins with while it is read (a waiting
- * file's own name begins with its stamp, never with this): one still so named when the next
- * canvas opens closed the app as it was read (out of memory, say).
- */
-internal const val PENDING_BRUSH_READING = "reading-"
-
-/**
- * The next brush file waiting in [dir] for a canvas (see [pendingBrushFileName]), marked as being
- * read ([PENDING_BRUSH_READING]) before it is, so that one which closes the app as it is read isn't
- * read again at every canvas opened after (see [dropUnreadPendingBrushFiles]): the file as it is
- * now called, and its own name. None if none is waiting; one that can't be marked is let go (none
- * if it can't be).
- */
-internal fun takePendingBrushFile(dir: File): Pair<File, String>? {
-    while (true) {
-        val f = dir.listFiles()?.filter { !it.name.startsWith(PENDING_BRUSH_READING) }?.minByOrNull { it.name } ?: return null
-        val marked = File(dir, PENDING_BRUSH_READING + f.name)
-        if (f.renameTo(marked)) return marked to f.name
-        if (!f.delete()) return null
-    }
-}
-
-/** A brush file [takePendingBrushFile] took from its folder put back under its own [name], to wait for the next canvas. */
-internal fun putBackPendingBrushFile(marked: File, name: String) = marked.renameTo(File(marked.parentFile, name))
-
-/**
- * Lets go of the brush files in [dir] left marked as being read (see [takePendingBrushFile]): each
- * closed the app as it was read. How many there were.
- */
-internal fun dropUnreadPendingBrushFiles(dir: File): Int =
-    dir.listFiles()?.filter { it.name.startsWith(PENDING_BRUSH_READING) }?.count { it.delete() || !it.exists() } ?: 0
-
 /** A clip of a picture: one of the kinds of thing it says it holds is an image. */
 private fun isPicture(kinds: android.content.ClipDescription) = (0 until kinds.mimeTypeCount).any { kinds.getMimeType(it).startsWith("image/") }
 
@@ -1101,7 +1057,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Whether [uri] is a plugin file, by its name. */
     /** What a plugin file's name ends with: the format's every name, and ProCraft's old one. */
-    private val pluginEndings = listOf(".craft-plugin", ".procraft-plugin", ".tooncraft-plugin", ".procraftplugin")
+    private val pluginEndings = PLUGIN_FILE_ENDINGS
 
     fun isPluginFile(uri: android.net.Uri) = fileName(uri)?.let { name -> pluginEndings.any { name.endsWith(it, ignoreCase = true) } } == true
 
@@ -7556,11 +7512,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 message = said ?: "This file has no brushes in it."
                 return
             }
-            val kept = withContext(Dispatchers.IO) {
-                pendingBrushDir.mkdirs()
-                val to = File(pendingBrushDir, pendingBrushFileName(System.nanoTime(), name ?: "Imported.$BRUSH_EXTENSION"))
-                file.renameTo(to) || runCatching { file.copyTo(to) }.isSuccess
-            }
+            val kept = withContext(Dispatchers.IO) { keepPendingBrushFile(pendingBrushDir, file, name ?: "Imported.$BRUSH_EXTENSION") }
             message = if (kept) "Brushes will be added to the library when a canvas opens." else NO_ROOM_TO_IMPORT
             return
         }
@@ -7716,7 +7668,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val pendingBrushDir get() = File(getApplication<Application>().filesDir, "pending-brushes")
+    private val pendingBrushDir get() = File(getApplication<Application>().filesDir, PENDING_BRUSH_FOLDER)
 
     fun chooseBrush(b: BrushInfo) {
         val s = session ?: return
@@ -11540,7 +11492,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         const val BRUSH_SET_EXTENSION = "brushset"
         const val BRUSH_LIBRARY_EXTENSION = "brushlibrary"
         /** Other apps' brush files: Photoshop's, GIMP's brushes, pipes and generated brushes, Krita's presets and bundles, Clip Studio's sub tools and their groups. */
-        val OTHER_BRUSH_EXTENSIONS = listOf("abr", "gbr", "gih", "vbr", "kpp", "bundle", "sut", "sutg")
+        val OTHER_BRUSH_EXTENSIONS = OTHER_BRUSH_FILE_EXTENSIONS
         val PACKAGE_LABEL = PACKAGE_EXTENSION.replaceFirstChar(Char::titlecase)
 
         /** Several artworks shared as one PDF from the gallery itself (not a stack) are named so. */
