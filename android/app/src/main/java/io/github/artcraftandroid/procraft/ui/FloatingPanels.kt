@@ -603,6 +603,33 @@ private class Docked(var rect: androidx.compose.ui.geometry.Rect? = null)
 private val MostBottomHeight = 400.dp
 
 /**
+ * How far a piece at the bottom moves (dp) from [home], where it shows while it doesn't float, to where the layout has
+ * its window at [floatingX], [floatingY] (its strip's top left), the piece under its strip.
+ */
+internal fun floatingShift(floatingX: Float, floatingY: Float, home: androidx.compose.ui.geometry.Rect): Offset =
+    Offset(floatingX - home.left, floatingY + FloatingTopHeight.value - home.top)
+
+/** The whole pixels a layer moved [shift] (dp) is drawn moved by, at [density] pixels a dp. */
+internal fun shiftPixels(shift: Offset, density: Float): IntOffset =
+    IntOffset((shift.x * density).roundToInt(), (shift.y * density).roundToInt())
+
+/**
+ * Where something drawn moved [shift] (dp) off where it is laid out lies laid out (dp), from where it is drawn ([bounds],
+ * pixels). The whole pixels it was really drawn moved by ([shiftPixels]) are taken off, not the shift they were rounded
+ * from: less that, a shift a part of a pixel off a whole one changed where it was measured, so the next shift, each
+ * frame anew, and a floating window at the bottom shook by a pixel without end.
+ */
+internal fun unshiftedRect(bounds: androidx.compose.ui.geometry.Rect, shift: Offset, density: Float): androidx.compose.ui.geometry.Rect {
+    val moved = shiftPixels(shift, density)
+    return androidx.compose.ui.geometry.Rect(
+        (bounds.left - moved.x) / density,
+        (bounds.top - moved.y) / density,
+        (bounds.right - moved.x) / density,
+        (bounds.bottom - moved.y) / density,
+    )
+}
+
+/**
  * [content] (a toolbar, or an adjustment's controls), [piece] in the layout: where it always is at the bottom of the window,
  * with a grabber over it while a plugin lets it float; or, torn off, where the layout has it, a strip over it to move it
  * (its menu, its fold and its Close on it). It shows while [visible]; it draws itself [lift] above where it is laid out.
@@ -630,12 +657,9 @@ fun BoxScope.FloatableBottom(
     // where it shows, where it always is
     val home = measured?.translate(0f, -lift.value)
     // from where it always is to where the layout has it (its strip over it)
-    val shift = if (floating != null && home != null) {
-        Offset(floating.x - home.left, floating.y + FloatingTopHeight.value - home.top)
-    } else {
-        Offset.Zero
-    }
-    val layer = Modifier.matchParentSize().offset { IntOffset((shift.x * density).roundToInt(), (shift.y * density).roundToInt()) }
+    val shift = if (floating != null && home != null) floatingShift(floating.x, floating.y, home) else Offset.Zero
+    // (in whole pixels, the same ones taken off again where it is measured)
+    val layer = Modifier.matchParentSize().offset { shiftPixels(shift, density) }
     Box(layer) {
         androidx.compose.animation.AnimatedVisibility(
             visible && shown?.folded != true,
@@ -646,8 +670,7 @@ fun BoxScope.FloatableBottom(
             Box(
                 Modifier.onGloballyPositioned { c ->
                     // where it is drawn, less the shift: where it always is
-                    val b = c.boundsInRoot().translate(-corner)
-                    val r = androidx.compose.ui.geometry.Rect(b.left / density - shift.x, b.top / density - shift.y, b.right / density - shift.x, b.bottom / density - shift.y)
+                    val r = unshiftedRect(c.boundsInRoot().translate(-corner), shift, density)
                     // (a menu of its own over the whole window is passed over)
                     if (r.height > MostBottomHeight.value) return@onGloballyPositioned
                     if (docked.rect != r) {
