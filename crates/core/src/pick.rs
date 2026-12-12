@@ -25,7 +25,12 @@ impl CanvasSession {
         let side = side.clamp(1, 1024);
         // the window and the colour are copied back once the GPU has drawn them, waited for with
         // the canvas let go: the GPU finishes the frames' work first (a weak GPU's, a large share of
-        // a second), and touches and frames would wait on the canvas all that while
+        // a second), and touches and frames would wait on the canvas all that while; so is the GPU's
+        // backlog that the read's own submissions would wait for in its hold, first
+        let queue = self.shared.lock().gpu.as_ref().map(|gpu| gpu.queue.clone());
+        if let Some(queue) = queue {
+            queue.catch_up();
+        }
         let (window, colour, unpremultiply) = {
             let mut guard = self.shared.lock();
             let st = &mut *guard;

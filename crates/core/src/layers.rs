@@ -1419,12 +1419,18 @@ impl CanvasSession {
         let id = LayerId(id);
         // (an artwork of big layers takes a while to make its canvas of: the Layers panel shows
         // them meanwhile as they were saved)
-        let kept = {
+        let (kept, queue) = {
             let st = self.shared.lock();
-            if st.canvas.is_none() { st.opened_thumbnails.get(&id).cloned() } else { None }
+            let kept = if st.canvas.is_none() { st.opened_thumbnails.get(&id).cloned() } else { None };
+            (kept, st.gpu.as_ref().map(|gpu| gpu.queue.clone()))
         };
         if let Some(path) = kept {
             return crate::project::read_layer_thumbnail(&path, max_side);
+        }
+        // the GPU's backlog that the read's own submissions would wait for in its hold of the
+        // canvas waited for first, with it let go
+        if let Some(queue) = queue {
+            queue.catch_up();
         }
         // each read started under the lock and waited for once it is let go, so touches and
         // frames go on meanwhile (thumbnails are read after every change while Layers is open)

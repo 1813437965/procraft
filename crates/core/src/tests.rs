@@ -10136,9 +10136,13 @@ fn keep_gpu_busy(s: &CanvasSession, renders: usize) -> std::sync::mpsc::Receiver
 /// The eyedropper's read and a layer's thumbnail, with the GPU still busy with what came before
 /// (a weak GPU's frames), hold the canvas only to start their copies and wait for them with it let
 /// go: the eyedropper read its window back in its hold, the frames and touches waiting behind it
-/// as long as the GPU took. Bound: a take of the canvas meanwhile waits at most half as long as
-/// the read takes (when the GPU's work takes long enough to tell: 40 ms or more). Printed: both
-/// times for each read.
+/// as long as the GPU took. Since the queue keeps the GPU within so many submissions of what is
+/// sent, the read's own submissions waited in its hold for the older half of the backlog (here, of
+/// the renders keeping the GPU busy): that wait is now made before the canvas is taken. Each read is
+/// made once first, so that what its first makes (its target's pipelines, the CPU's work, a while on
+/// a loaded machine) isn't taken for a wait. Bound: a take of the canvas meanwhile waits at most
+/// half as long as the read takes (when the GPU's work takes long enough to tell: 20 ms or more).
+/// Printed: both times for each read.
 #[test]
 fn reads_wait_for_the_gpus_copy_with_the_canvas_let_go() {
     use std::sync::Arc;
@@ -10170,6 +10174,7 @@ fn reads_wait_for_the_gpus_copy_with_the_canvas_let_go() {
         ("a layer's thumbnail", Box::new(move |s| s.layer_thumbnail(current, 64).is_some())),
     ];
     for (name, read) in reads {
+        assert!(read(&s), "{name} read nothing");
         let read = Arc::new(read);
         let _ = keep_gpu_busy(&s, renders);
         let done = Arc::new(AtomicBool::new(false));
@@ -10196,7 +10201,7 @@ fn reads_wait_for_the_gpus_copy_with_the_canvas_let_go() {
             waited.as_secs_f64() * 1000.0
         );
         assert!(ok, "{name} read nothing");
-        if took >= Duration::from_millis(40) {
+        if took >= Duration::from_millis(20) {
             assert!(waited * 2 <= took, "{name} held the canvas through the GPU's wait: {waited:?} of {took:?}");
         }
     }

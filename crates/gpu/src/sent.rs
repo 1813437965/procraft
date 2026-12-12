@@ -64,10 +64,26 @@ impl Queue {
         sent_here();
         let index = self.queue.submit(command_buffers);
         crate::slow_model::submitted(&self.device, &index);
+        self.in_flight.lock().unwrap_or_else(PoisonError::into_inner).push_back(index.clone());
+        self.wait_past(MOST_IN_FLIGHT);
+        index
+    }
+
+    /// Waits for all but the newest half of [`MOST_IN_FLIGHT`] submissions not known to be done,
+    /// as a submission past them would: for a caller about to send some while holding what others
+    /// wait on (a read, about to take the canvas), so that it waits here, holding nothing, and its
+    /// own submissions then have room. A read waited in its hold of the canvas for the GPU's backlog
+    /// (a weak GPU's frames), the touches and frames waiting behind it.
+    pub fn catch_up(&self) {
+        self.wait_past(MOST_IN_FLIGHT / 2);
+    }
+
+    /// Past `most` submissions not known to be done, waits for all but the newest half of
+    /// [`MOST_IN_FLIGHT`] of them (the GPU finishes them in order).
+    fn wait_past(&self, most: usize) {
         let wait_for = {
             let mut in_flight = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
-            in_flight.push_back(index.clone());
-            if in_flight.len() > MOST_IN_FLIGHT {
+            if in_flight.len() > most {
                 let older = in_flight.len() - MOST_IN_FLIGHT / 2;
                 in_flight.drain(..older).next_back()
             } else {
@@ -79,7 +95,6 @@ impl Queue {
             let wait = wgpu::PollType::Wait { submission_index: Some(older), timeout: Some(IN_FLIGHT_WAIT_MOST) };
             let _ = crate::poll(&self.device, wait);
         }
-        index
     }
 
     /// [`wgpu::Queue::write_buffer`], counted.
@@ -228,6 +243,29 @@ mod tests {
         // Adreno 750 was in 26 ms, has nothing to wait for: shown, not failed)
         if !behind_at_first || most < MOST_IN_FLIGHT / 2 {
             eprintln!("the GPU kept up with the burst: nothing waited");
+        }
+    }
+
+    /// A queue caught up (as a read does before it takes the canvas) has room for half of
+    /// [`MOST_IN_FLIGHT`] submissions more, none of which waits: before, a read's own submissions,
+    /// sent in its hold of the canvas, waited there for the older half of the GPU's backlog.
+    /// Printed: how many submissions were in flight before and after catching up.
+    #[test]
+    fn a_caught_up_queue_sends_half_its_most_without_a_wait() {
+        let Ok(gpu) = crate::Gpu::headless() else { return eprintln!("skipped: no GPU") };
+        let send = || gpu.queue.submit([gpu.device.create_command_encoder(&Default::default()).finish()]);
+        let in_flight = || gpu.queue.in_flight.lock().unwrap().len();
+        for _ in 0..MOST_IN_FLIGHT + 5 {
+            send();
+        }
+        let before = in_flight();
+        gpu.queue.catch_up();
+        let after = in_flight();
+        println!("in flight: {before} before catching up, {after} after");
+        assert!(before <= MOST_IN_FLIGHT && after <= MOST_IN_FLIGHT / 2, "{before} in flight, then {after}");
+        for i in 0..MOST_IN_FLIGHT / 2 {
+            send();
+            assert_eq!(in_flight(), after + i + 1, "submission {i} after catching up waited");
         }
     }
 }
