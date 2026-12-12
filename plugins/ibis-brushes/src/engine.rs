@@ -1,15 +1,17 @@
 //! Drawing a stroke dab by dab, as the app hands over its samples.
 //!
-//! - Dabs are spaced along the path at the brush's spacing times their thickness.
+//! - Dabs are spaced along the path at the brush's spacing times their thickness (counted as at
+//!   most 30 px, or at least 3 px, when the brush's switches say so).
 //! - A stroke's ends are timed, not measured in length: from its first sample the start eases from
 //!   its start thickness and opacity to the brush's over [`START_RAMP_MS`] times its start duration,
-//!   and the end over [`END_RAMP_MS`] times its end duration before the pen lifts (each eased out
-//!   squared, as captured strokes thin and fade); past 100 % each grows on towards [`MOST_RAMP_MS`]
+//!   and the end over [`END_RAMP_MS`] times its end duration before the pen lifts (thickness eased
+//!   out squared, opacity evenly); past 100 % each grows on towards [`MOST_RAMP_MS`]
 //!   at 500 %. A value above 100 % swells the end. So the last part of a stroke is held until the pen
 //!   lifts, when its end is known.
 //! - Pressure sets thickness and opacity (through their curves, smooth through their points, when
-//!   switched on), speed sets thickness, opacity and blur (a setting above 0 thins a slow stroke and
-//!   fills out a fast one, below 0 thins a fast one); jitter moves, sizes, fades, spaces, turns
+//!   switched on), speed (on the screen, smoothed, its change per second capped) sets thickness,
+//!   opacity and blur (a setting above 0 thins a slow stroke and fills out a fast one, below 0
+//!   thins a fast one); jitter moves, sizes, fades, spaces, turns
 //!   and colours each dab; blur picks a softer round tip.
 //! - With anti-aliasing off, the size is whole pixels (at least one), each dab sits on the pixel
 //!   grid (on a pixel's middle at an odd size, between four at an even one, unless the brush has
@@ -32,14 +34,20 @@ pub const START_RAMP_MS: f32 = 100.0;
 pub const END_RAMP_MS: f32 = 50.0;
 /// How long a ramp is at a duration of 500 %, ms: past 100 % both grow evenly up to it.
 pub const MOST_RAMP_MS: f32 = 500.0;
-/// The speed (canvas pixels a second) where speed starts to tell, and where it tells fully: at a
-/// speed setting of -104 % on opacity a stroke at 1280 is whole, at 2133 about 87 %, at 5120 gone.
-pub const SPEED_FROM: f32 = 1700.0;
-pub const SPEED_FULL: f32 = 5000.0;
-/// How far back speed is measured, ms.
-const SPEED_WINDOW: f32 = 50.0;
+/// Speed is measured on the screen: canvas pixels times the view's zoom, in dp. A plugin isn't
+/// told the zoom, so this is the view the captures were drawn in (a 2048 px canvas fit to a 640 dp
+/// wide screen): dp a canvas pixel.
+pub const VIEW_SCALE: f32 = 0.3125;
+/// The screen speed (dp a second) where speed starts to tell, and where it tells fully.
+pub const SPEED_FROM: f32 = 500.0;
+pub const SPEED_FULL: f32 = 2500.0;
+/// The most a point's speed changes from the point before's, dp a second per second.
+pub const SPEED_ACCELERATION: f32 = 24_000.0;
 /// How strongly a Watercolor dab lays what it carries with no colour mix (the rest is mix).
 const WATER_STRENGTH: f32 = 0.3;
+/// The widest and narrowest a dab counts for its spacing when the brush's switches say so, px.
+pub const SPACING_MOST: f32 = 30.0;
+pub const SPACING_LEAST: f32 = 3.0;
 /// The least spacing, canvas pixels.
 const LEAST_STEP: f32 = 0.5;
 /// A brush with anti-aliasing off: each pixel its round tip covers more than half of paints fully,
@@ -65,7 +73,7 @@ pub struct Sample {
     pub ms: f64,
 }
 
-/// A point of the path: where, when (ms), its pressure and speed (canvas pixels a second).
+/// A point of the path: where, when (ms), its pressure and speed (dp a second on the screen).
 #[derive(Clone, Copy, Debug)]
 struct Point {
     x: f32,
@@ -200,12 +208,17 @@ fn ease(u: f32) -> f32 {
     if !u.is_finite() || u >= 1.0 { 1.0 } else { 1.0 - (1.0 - u.max(0.0)).powi(2) }
 }
 
-/// How far speed tells at `v` canvas pixels a second, 0..1.
+/// `u` (0..1 of a ramp) as it is; past its end (or a ramp of no length), 1.
+fn linear(u: f32) -> f32 {
+    if !u.is_finite() || u >= 1.0 { 1.0 } else { u.max(0.0) }
+}
+
+/// How far speed tells at `v` dp a second, 0..1.
 pub fn speed_share(v: f32) -> f32 {
     ((v - SPEED_FROM) / (SPEED_FULL - SPEED_FROM)).clamp(0.0, 1.0)
 }
 
-/// What a speed setting `k` (-2..2) multiplies by at `v` canvas pixels a second: 1 + k times how
+/// What a speed setting `k` (-2..2) multiplies by at `v` dp a second: 1 + k times how
 /// far speed tells. Below 0 that is [`speed_share`]; above 0 it starts at -1/(k + 1) at rest (so a
 /// slow stroke is thinner or fainter) and grows with speed, up to 1. `capped`: speed counts only up
 /// to [`SPEED_FULL`] (thickness), else on past it (opacity).
@@ -214,6 +227,13 @@ pub fn speed_factor(k: f32, v: f32, capped: bool) -> f32 {
     let raw = if capped { raw.min(1.0) } else { raw };
     let share = if k > 0.0 { raw - 1.0 / (k + 1.0) } else { raw };
     (1.0 + k * share.clamp(-1.0, 1.0)).max(0.0)
+}
+
+/// How wide a dab `across` canvas pixels counts for its spacing: at most 30 px with max spacing
+/// for 30 px on, at least 3 px with spacing for less than 3 px on.
+pub fn spaced_as(across: f32, switches: u32) -> f32 {
+    let across = if switches & switch::SPACING_UPPER_LIMIT != 0 { across.min(SPACING_MOST) } else { across };
+    if switches & switch::THIN_SPACING != 0 && across < SPACING_LEAST { SPACING_LEAST } else { across }
 }
 
 /// How long a ramp of `duration` (a share, 1 = 100 %) lasts whose 100 % lasts `base` ms: in step up
@@ -346,6 +366,37 @@ impl Stroke {
         }
     }
 
+    /// The screen speed of the segment into point `k` (from 1) and its time, s; none when no time
+    /// passed.
+    fn segment(&self, k: usize) -> Option<(f32, f32)> {
+        let (a, b) = (self.points[k - 1], self.points[k]);
+        let dt = (b.t - a.t) / 1000.0;
+        (dt > 0.0).then(|| (VIEW_SCALE * ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt() / dt, dt))
+    }
+
+    /// Speeds once a point came in: the first point takes its segment's speed; the one before the
+    /// newest heads for the mean of the segments either side of it over their mean time, the newest
+    /// for its own segment over half its time, each changing from the point before it by at most
+    /// [`SPEED_ACCELERATION`].
+    fn settle_speed(&mut self) {
+        let k = self.points.len() - 1;
+        if k == 0 {
+            return;
+        }
+        let Some((into, dt)) = self.segment(k) else {
+            self.points[k].v = self.points[k - 1].v;
+            return;
+        };
+        let toward =
+            |from: f32, to: f32, dt: f32| from + (to - from).clamp(-SPEED_ACCELERATION * dt, SPEED_ACCELERATION * dt);
+        if k == 1 {
+            self.points[0].v = into;
+        } else if let Some((before, dt0)) = self.segment(k - 1) {
+            self.points[k - 1].v = toward(self.points[k - 2].v, (before + into) / 2.0, (dt0 + dt) / 2.0);
+        }
+        self.points[k].v = toward(self.points[k - 1].v, into, dt / 2.0);
+    }
+
     fn end_ramp(&self) -> f32 {
         ramp_ms(END_RAMP_MS, self.brush.ibis.get("end_duration"))
     }
@@ -367,18 +418,14 @@ impl Stroke {
                 continue;
             }
             let p = if s.pressure.is_finite() { s.pressure.clamp(0.0, 1.0) } else { 1.0 };
-            // speed over the last few samples
-            let v = match self.points.iter().rev().find(|q| q.t <= t - SPEED_WINDOW).or(self.points.first()) {
-                Some(q) if t > q.t => ((x - q.x).powi(2) + (y - q.y).powi(2)).sqrt() / (t - q.t) * 1000.0,
-                _ => self.points.last().map_or(0.0, |q| q.v),
-            };
             if self.points.is_empty() {
                 // a Watercolor brush starts carrying what lies where it starts
                 if let Some(u) = &self.under {
                     self.carried = u.mean(x, y, self.begin.diameter / 2.0);
                 }
             }
-            self.points.push(Point { x, y, t, p, v });
+            self.points.push(Point { x, y, t, p, v: 0.0 });
+            self.settle_speed();
         }
         let horizon = self.points.last().map_or(f32::MIN, |q| q.t) - self.end_ramp();
         self.walk(horizon);
@@ -457,9 +504,12 @@ impl Stroke {
         let i = &self.brush.ibis;
         let es = ease(q.t / ramp_ms(START_RAMP_MS, i.get("start_duration")));
         let ee = self.end_ms.map_or(1.0, |e| ease((e - q.t) / self.end_ramp()));
-        let ramp = |start: f32, end: f32| (start + (1.0 - start) * es) * (end + (1.0 - end) * ee);
-        let mut thick = ramp(i.get("start_thickness"), i.get("end_thickness"));
-        let mut opacity = ramp(i.get("start_opacity"), i.get("end_opacity"));
+        let ramp = |start: f32, end: f32, es: f32, ee: f32| (start + (1.0 - start) * es) * (end + (1.0 - end) * ee);
+        let mut thick = ramp(i.get("start_thickness"), i.get("end_thickness"), es, ee);
+        // opacity eases in and out evenly over the same times
+        let ls = linear(q.t / ramp_ms(START_RAMP_MS, i.get("start_duration")));
+        let le = self.end_ms.map_or(1.0, |e| linear((e - q.t) / self.end_ramp()));
+        let mut opacity = ramp(i.get("start_opacity"), i.get("end_opacity"), ls, le);
         if i.switches() & switch::CONSTANT_OPACITY != 0 {
             opacity = opacity.min(1.0);
         }
@@ -484,7 +534,7 @@ impl Stroke {
         let i = &self.brush.ibis;
         let (thick, _, _) = self.dynamics(q);
         let jitter = i.get("jitter_spacing") * (2.0 * self.random.next() - 1.0);
-        (self.size() * thick * i.get("spacing") * (1.0 + jitter)).max(LEAST_STEP)
+        (spaced_as(self.size() * thick, i.switches()) * i.get("spacing") * (1.0 + jitter)).max(LEAST_STEP)
     }
 
     /// The dabs at `q`, heading `dir`.
@@ -509,7 +559,7 @@ impl Stroke {
                 let across = spread * (2.0 * r[2] - 1.0);
                 (x, y) = (x - dir.1 * across, y + dir.0 * across);
             } else {
-                let (a, d) = (r[2] * std::f32::consts::TAU, spread * r[3].sqrt());
+                let (a, d) = (r[2] * std::f32::consts::TAU, spread * r[3]);
                 (x, y) = (x + a.cos() * d, y + a.sin() * d);
             }
         }

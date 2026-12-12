@@ -119,6 +119,10 @@ pub mod switch {
     /// Anti-aliasing: off, the brush lays hard, pixel-stepped edges (on in a fresh copy).
     pub const ANTI_ALIASING: u32 = 1 << 0;
     pub const FOLLOWING_ROTATION: u32 = 1 << 1;
+    /// Spacing for less than 3 px: a dab thinner than 3 px is spaced as if 3 px across.
+    pub const THIN_SPACING: u32 = 1 << 3;
+    /// Max spacing for 30 px: a dab thicker than 30 px is spaced as if 30 px across.
+    pub const SPACING_UPPER_LIMIT: u32 = 1 << 9;
     pub const JITTER_COLOUR_PER_STROKE: u32 = 1 << 11;
     pub const JITTER_COLOUR_PER_ENDPOINT: u32 = 1 << 10;
     pub const SCATTER: u32 = 1 << 16;

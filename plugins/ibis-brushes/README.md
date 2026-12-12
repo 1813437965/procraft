@@ -30,12 +30,14 @@ A picture in which no code can be read says so ("No brush QR codes could be read
 
 - **Timed ends.** A stroke's start and end thin and fade over a time (Start and End Duration), not
   a length: at 100 %, the start reaches 90 % of its width in about 68 ms and the end in about 34 ms,
-  at any speed; past 100 % they last longer (up to half a second at 500 %). Above 100 % the ends
-  swell (200 % is twice the width).
+  at any speed; past 100 % they last longer (up to half a second at 500 %). Width eases in and out,
+  opacity changes evenly over the same time. Above 100 % the ends swell (200 % is twice the width).
+- **Spacing** as a share of each dab's width, counting a dab as at most 30 px across (Max spacing
+  for 30 px) and at least 3 px (Spacing for less than 3 px) when those are on.
 - **Thickness** as the stroke's width: the size slider's px across, as the app that made it measures it.
 - **Anti-aliasing off**: whole-pixel sizes, each dab on the pixel grid, hard edges stepped by whole pixels (a blurred brush stays soft) and no line under a pixel thin, in ProCraft. ToonCraft draws them smooth for now.
 - **Pressure** on thickness, opacity and blur, each through its curve when the curve is on.
-- **Speed** on thickness, opacity and blur: above 0 a slow stroke is thinner or fainter and a fast one fuller, below 0 a fast one thinner.
+- **Speed** on thickness, opacity and blur: above 0 a slow stroke is thinner or fainter and a fast one fuller, below 0 a fast one thinner. Speed is the hand's on the screen, from 500 to 2500 dp a second, smoothed and changing by at most 24000 dp a second each second; as plugins aren't told the zoom, it is read as on a 2048 px canvas fit to a 640 dp wide screen.
 - **Jitter**: position (or only across the stroke), thickness, opacity, spacing, angle, and colour
   (hue, saturation, brightness) per dab, per stroke, per endpoint or per particle.
 - **Particles** (scatter): dabs spread within the stroke's width, their size, how many and how far
@@ -65,7 +67,7 @@ by speed at four speeds, Double's body and outline, and Watercolor at four setti
 
 Our own reading, not measured yet: how the texture combines with the dabs and its lower limit, how a
 blur shape softens the tip, the exact shape of the pressure curves between their points, and
-opacity by speed between the measured speeds.
+speed at other zooms.
 
 ## Where its knowledge comes from
 

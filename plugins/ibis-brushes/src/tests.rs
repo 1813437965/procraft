@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use crate::brush::{Brush, load};
-use crate::engine::{ASKS, Begin, Dab, MOVES_PAINT, OWN_COLOUR, Sample, Stroke, speed_share};
+use crate::engine::{ASKS, Begin, Dab, MOVES_PAINT, OWN_COLOUR, Sample, Stroke, VIEW_SCALE, speed_share};
 use crate::format::tests::{FRESH_A, FRESH_B, chunk};
 
 fn brush(kind: u16, set: &[(&str, f32)], a: u32, b: u32) -> Rc<Brush> {
@@ -129,8 +129,21 @@ fn the_ramps_reach_ninety_percent_when_the_captures_did() {
             let last = dabs.last().unwrap().x;
             // the brush's whole thickness (at 3200 px/s a start of 298 % takes most of the stroke)
             let full = dabs.iter().map(|d| d.diameter).fold(0.0, f32::max);
-            let t_start = dabs.iter().find(|d| d.diameter >= 0.9 * full).map(|d| (d.x - first) / speed * 1000.0);
-            let t_end = dabs.iter().rev().find(|d| d.diameter >= 0.9 * full).map(|d| (last - d.x) / speed * 1000.0);
+            // where the thickness crosses 90 %, between the two dabs either side of it: the pen steps
+            // 6.6 px (8 ms at 853 px/s), so the nearest whole dab can be most of a step off, and where
+            // the steps fall shifts with how the thin start was spaced
+            let level = 0.9 * full;
+            let crossing =
+                |w: &[Dab]| w[0].x + (w[1].x - w[0].x) * (level - w[0].diameter) / (w[1].diameter - w[0].diameter);
+            let t_start = dabs
+                .windows(2)
+                .find(|w| w[0].diameter < level && w[1].diameter >= level)
+                .map(|w| (crossing(w) - first) / speed * 1000.0);
+            let t_end = dabs
+                .windows(2)
+                .rev()
+                .find(|w| w[0].diameter >= level && w[1].diameter < level)
+                .map(|w| (last - crossing(w)) / speed * 1000.0);
             let (t_start, t_end) = (t_start.unwrap(), t_end.unwrap());
             println!("durations {start}/{end} at {speed}: 90 % after {t_start:.0} ms, before the end {t_end:.0} ms");
             assert!((t_start - want_start).abs() <= want_start * 0.12 + 4.0, "{t_start}");
@@ -162,18 +175,103 @@ fn above_a_hundred_percent_the_ends_swell() {
 
 #[test]
 fn speed_takes_opacity_away_as_the_captures_show() {
-    // st05: speed on opacity -104 %: whole at 1280 and slower, about 87 % at 2133, gone at 5120
+    // st05: speed on opacity -104 %: whole at 1280 and slower, about 87 % at 2133. The app counts
+    // speed on the screen from 500 to 2500 dp a second (here 1600 to 8000 canvas px a second): at
+    // 5120 1 - 1.04 x 0.55 = 43 % (the capture's swipe, its samples' times noisy, looked gone), at
+    // 8000 gone
     let b = pen(&[("start_thickness", 0.99), ("end_thickness", 0.99), ("speed_opacity", -1.04)]);
-    for (speed, least, most) in
-        [(427.0, 0.99, 1.0), (800.0, 0.99, 1.0), (1280.0, 0.99, 1.0), (2133.0, 0.8, 0.94), (5120.0, 0.0, 0.03)]
-    {
+    for (speed, least, most) in [
+        (427.0, 0.99, 1.0),
+        (800.0, 0.99, 1.0),
+        (1280.0, 0.99, 1.0),
+        (2133.0, 0.8, 0.94),
+        (5120.0, 0.38, 0.48),
+        (8000.0, 0.0, 0.03),
+    ] {
         let dabs = swipe(&b, 1280.0, speed, |_| Vec::new());
         let middle: Vec<f32> = dabs.iter().filter(|d| (500.0..900.0).contains(&d.x)).map(|d| d.opacity).collect();
         let mean = if middle.is_empty() { 0.0 } else { middle.iter().sum::<f32>() / middle.len() as f32 };
         println!("{speed} px/s: opacity {mean:.3}");
         assert!((least..=most).contains(&mean), "{speed}: {mean}");
     }
-    assert_eq!(speed_share(1280.0), 0.0);
+    assert_eq!(speed_share(1280.0 * VIEW_SCALE), 0.0);
+    assert_eq!(speed_share(8000.0 * VIEW_SCALE), 1.0);
+}
+
+/// A stroke's dabs from `samples` (x, ms) along y 50, a brush `diameter` across.
+fn stroke_of(b: &Rc<Brush>, diameter: f32, samples: &[(f32, f32)]) -> Vec<Dab> {
+    let mut s = Stroke::new(Rc::clone(b), Begin { colour: [0.0; 3], diameter, seed: 7 });
+    let samples: Vec<Sample> =
+        samples.iter().map(|&(x, t)| Sample { x, y: 50.0, pressure: 1.0, ms: f64::from(t) }).collect();
+    s.add(&samples);
+    s.finish();
+    std::mem::take(&mut s.out)
+}
+
+#[test]
+fn speed_changes_by_at_most_24000_dp_a_second_each_second() {
+    // 1000 canvas px a second (whole at -104 %), then at once 8000 (gone): the app's speed heads for
+    // the new one by at most 24000 dp/s per second, 400 a sample, so the dabs fade over about five
+    // samples, not at once: each sample takes 1.04 x 400 / 2000 = 0.208 off (speed tells from 500
+    // to 2500 dp/s). Measured over the last 50 ms instead, they fell 0.34, then 0.64, gone in two
+    let b = pen(&[("start_thickness", 0.99), ("end_thickness", 0.99), ("speed_opacity", -1.04)]);
+    let frame = 1000.0 / 60.0;
+    let mut samples: Vec<(f32, f32)> = (0..=20).map(|k| (100.0 + 1000.0 * k as f32 / 60.0, k as f32 * frame)).collect();
+    let (x0, t0) = *samples.last().unwrap();
+    samples.extend((1..=20).map(|k| (x0 + 8000.0 * k as f32 / 60.0, t0 + k as f32 * frame)));
+    let dabs = stroke_of(&b, 30.0, &samples);
+    let at = |x: f32| dabs.iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).unwrap().opacity;
+    let fast = 8000.0 / 60.0;
+    let into: Vec<f32> = (0..7).map(|k| at(x0 + fast * k as f32)).collect();
+    println!("samples into the fast part: opacity {into:.3?}");
+    assert!(into[0] > 0.8, "{into:?}");
+    for w in into[..5].windows(2) {
+        assert!((w[0] - w[1] - 0.208).abs() < 0.015, "a sample's step {} in {into:?}", w[0] - w[1]);
+    }
+    assert!(into[6] < 0.03, "{into:?}");
+}
+
+#[test]
+fn opacity_fades_in_evenly_over_the_start() {
+    // start opacity 1 %, start duration 100 % (100 ms): half way in, 1 % + 99 % x 0.5
+    let b = pen(&[("start_thickness", 1.0), ("end_thickness", 1.0), ("start_opacity", 0.01)]);
+    let dabs = swipe(&b, 1280.0, 1280.0, |_| Vec::new());
+    let at = |x: f32| dabs.iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).unwrap();
+    let half = at(100.0 + 1280.0 * 0.05);
+    let t = (half.x - 100.0) / 1280.0 * 1000.0;
+    let want = 0.01 + 0.99 * t / 100.0;
+    assert!((half.opacity - want).abs() < 0.03, "at {t} ms: {} not {want}", half.opacity);
+    assert!(at(100.0 + 1280.0 * 0.15).opacity > 0.99);
+}
+
+#[test]
+fn spacing_counts_a_dab_as_at_most_30_px_across() {
+    // max spacing for 30 px (on in a fresh copy): a 100 px brush at spacing 22 % steps 6.6 px, not 22
+    let set = [("start_thickness", 1.0), ("end_thickness", 1.0), ("spacing", 0.22)];
+    let samples: Vec<(f32, f32)> =
+        (0..=30).map(|k| (100.0 + 640.0 * k as f32 / 60.0, k as f32 * 1000.0 / 60.0)).collect();
+    let steps = |a: u32| {
+        let dabs = stroke_of(&brush(0, &set, a, FRESH_B), 100.0, &samples);
+        let xs: Vec<f32> = dabs.iter().map(|d| d.x).filter(|x| (200.0..350.0).contains(x)).collect();
+        xs.windows(2).map(|w| w[1] - w[0]).collect::<Vec<f32>>()
+    };
+    let on = steps(FRESH_A);
+    assert!(!on.is_empty() && on.iter().all(|s| (s - 6.6).abs() < 0.1), "{on:?}");
+    // with the switch off, 22 % of the full 100 px
+    let off = steps(FRESH_A & !crate::format::switch::SPACING_UPPER_LIMIT);
+    assert!(!off.is_empty() && off.iter().all(|s| (s - 22.0).abs() < 0.1), "{off:?}");
+}
+
+#[test]
+fn spacing_counts_a_thin_dab_as_at_least_3_px_across() {
+    // spacing for less than 3 px (on in a fresh copy): a 1 px brush at spacing 50 % steps 1.5 px
+    let set = [("start_thickness", 1.0), ("end_thickness", 1.0), ("spacing", 0.5)];
+    let samples: Vec<(f32, f32)> =
+        (0..=30).map(|k| (100.0 + 640.0 * k as f32 / 60.0, k as f32 * 1000.0 / 60.0)).collect();
+    let dabs = stroke_of(&brush(0, &set, FRESH_A, FRESH_B), 1.0, &samples);
+    let xs: Vec<f32> = dabs.iter().map(|d| d.x).filter(|x| (200.0..250.0).contains(x)).collect();
+    let steps: Vec<f32> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(!steps.is_empty() && steps.iter().all(|s| (s - 1.5).abs() < 0.05), "{steps:?}");
 }
 
 #[test]
@@ -504,4 +602,17 @@ fn a_positive_speed_setting_thins_slow_strokes_and_fills_fast_ones() {
     assert!((slow - 15.0).abs() < 0.5, "slow: half as thick: {slow}");
     assert!((fast - 45.0).abs() < 0.5, "fast: 1.5 times as thick: {fast}");
     assert!((slow_opacity - 0.5).abs() < 0.02, "slow: half as opaque: {slow_opacity}");
+}
+
+#[test]
+fn position_jitter_throws_a_dab_a_random_share_of_its_width_any_way() {
+    // the app: a random direction, a random share (0..1) of the width times the setting, so the
+    // mean throw is half of it (not two thirds, as an even spread over the round would give)
+    let b = pen(&[("start_thickness", 1.0), ("end_thickness", 1.0), ("jitter_position", 1.0)]);
+    let dabs = swipe(&b, 1280.0, 640.0, |_| Vec::new());
+    let throws: Vec<f32> = dabs.iter().filter(|d| (300.0..1200.0).contains(&d.x)).map(|d| (d.y - 50.0).abs()).collect();
+    assert!(throws.len() > 100);
+    // |y| of a throw r at an even angle: mean r x 2/pi; r even in 0..1 gives 1/pi of the width
+    let mean = throws.iter().sum::<f32>() / throws.len() as f32 / 30.0;
+    assert!((mean - 1.0 / std::f32::consts::PI).abs() < 0.04, "{mean}");
 }
