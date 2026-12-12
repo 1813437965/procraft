@@ -8,7 +8,7 @@
 //!   and a byte of coverage a pixel, the MD5 of the picture's own pixels, and how many of them a
 //!   pixel of it stands for).
 //! - Loading: the data read again, and how the brush looks to the app: its tips (a round one at a
-//!   few softnesses for its blur, spread by its attached blur shape if it has one, and its attached
+//!   few softnesses for its blur, the hardest all or nothing with anti-aliasing off, spread by its attached blur shape if it has one, and its attached
 //!   pattern), its attached texture, how its dabs build up, its blend mode, and for a Watercolor
 //!   brush that it moves paint.
 
@@ -228,6 +228,19 @@ pub fn digest(rgba: &[u8]) -> [u8; 16] {
     md5::compute(rgba).0
 }
 
+/// The hard round tip of a brush with anti-aliasing off: each pixel whose middle is within the
+/// round paints fully, the rest not at all (no rim smoothed).
+fn aliased_tip() -> Mask {
+    let half = TIP_SIDE as f32 / 2.0;
+    let pixels = (0..TIP_SIDE * TIP_SIDE)
+        .map(|i| {
+            let (x, y) = ((i % TIP_SIDE) as f32 + 0.5 - half, (i / TIP_SIDE) as f32 + 0.5 - half);
+            if x * x + y * y <= half * half { 255 } else { 0 }
+        })
+        .collect();
+    Mask::plain(TIP_SIDE, TIP_SIDE, pixels)
+}
+
 /// A round tip `k` of [`SOFT_TIPS`]: 0 hard (its rim smoothed over a pixel), the last soft from its
 /// middle out.
 fn round_tip(k: u32) -> Mask {
@@ -350,9 +363,11 @@ impl Brush {
     /// How the brush looks to the app (see the guide's "Brush engines of its own").
     pub fn look(&self) -> Vec<u8> {
         let mut look = Record::new();
+        let aliased = self.ibis.switches() & switch::ANTI_ALIASING == 0;
         for k in 0..SOFT_TIPS {
             let tip = match &self.pictures[2] {
                 Some(shape) if k > 0 => shaped_tip(k, shape),
+                _ if k == 0 && aliased => aliased_tip(),
                 _ => round_tip(k),
             };
             look.field(1, &tip.record());
@@ -521,5 +536,28 @@ pub mod tests {
         assert_eq!(app_blend(6), None);
         assert_eq!(app_blend(2), Some(1));
         assert_eq!(app_blend(37), Some(25));
+    }
+
+    /// A brush with anti-aliasing off has a hard round tip: every pixel of it paints fully or not
+    /// at all, a round (its painted share of its square about π / 4, not a square's whole); with it
+    /// on, the tip's rim is smoothed. The softer tips (its blur) stay as they are.
+    #[test]
+    fn without_anti_aliasing_its_tip_is_a_hard_round() {
+        let tip = |a: u32| {
+            let b = load(&data_of(&Ibis::read(140100, chunk(0, "", &[], a, FRESH_B)).unwrap(), &[None, None, None]))
+                .unwrap();
+            let tips: Vec<Mask> =
+                fields(&b.look()).filter(|(i, _)| *i == 1).map(|(_, v)| Mask::read(v).unwrap()).collect();
+            assert_eq!(tips.len(), SOFT_TIPS as usize);
+            assert_eq!(tips[1..], (1..SOFT_TIPS).map(round_tip).collect::<Vec<_>>()[..]);
+            tips[0].clone()
+        };
+        let (hard, smooth) = (tip(FRESH_A & !switch::ANTI_ALIASING), tip(FRESH_A));
+        let between = |m: &Mask| m.pixels.iter().filter(|&&v| v != 0 && v != 255).count();
+        let share = hard.pixels.iter().filter(|&&v| v == 255).count() as f32 / hard.pixels.len() as f32;
+        println!("rim pixels: {} hard, {} smooth; painted share {share:.3}", between(&hard), between(&smooth));
+        assert_eq!(between(&hard), 0, "all or nothing");
+        assert!(between(&smooth) > 100, "anti-aliased: its rim smoothed");
+        assert!((share - std::f32::consts::FRAC_PI_4).abs() < 0.02, "a round, not a square: {share}");
     }
 }

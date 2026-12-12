@@ -304,3 +304,126 @@ fn pressure_curves_are_smooth_through_their_points() {
     let b = brush(0, &[("start_thickness", 1.0), ("end_thickness", 1.0)], FRESH_A, FRESH_B | (1 << 10));
     assert!(b.ibis.curve(0).is_some() && b.ibis.curve(1).is_none());
 }
+
+/// A stroke at `diameter` canvas pixels along `points` (x, y), a sample every 1/60 s at full
+/// pressure: its dabs.
+fn drawn(b: &Rc<Brush>, diameter: f32, points: &[(f32, f32)]) -> Vec<Dab> {
+    let mut s = Stroke::new(Rc::clone(b), Begin { colour: [0.0; 3], diameter, seed: 7 });
+    let samples: Vec<Sample> = points
+        .iter()
+        .enumerate()
+        .map(|(k, &(x, y))| Sample { x, y, pressure: 1.0, ms: k as f64 * 1000.0 / 60.0 })
+        .collect();
+    s.add(&samples);
+    s.finish();
+    std::mem::take(&mut s.out)
+}
+
+/// The pixels `dabs` lay on a `w` × `h` canvas, as the app reads them from their words: each pixel
+/// takes the share of it a dab's tip covers (a round across its angle, squashed across it), all or
+/// nothing past the dab's threshold (word 16: over 1 - threshold paints fully, the rest, with word
+/// 17 at 0, not at all), times its opacity; the strongest dab kept.
+fn laid(dabs: &[Dab], w: usize, h: usize) -> Vec<f32> {
+    const N: usize = 8;
+    let mut px = vec![0.0_f32; w * h];
+    for d in dabs.iter().filter(|d| d.flags & ASKS == 0) {
+        let mut bytes = Vec::new();
+        d.write(&mut bytes);
+        let word = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        let (x0, y0, r, angle, ratio, opacity, threshold) =
+            (word(0), word(1), word(2) / 2.0, word(3), word(4), word(5), word(16));
+        let (c, s) = (angle.cos(), angle.sin());
+        for y in (y0 - r - 1.0).max(0.0) as usize..((y0 + r + 2.0) as usize).min(h) {
+            for x in (x0 - r - 1.0).max(0.0) as usize..((x0 + r + 2.0) as usize).min(w) {
+                let mut inside = 0;
+                for k in 0..N * N {
+                    let dx = x as f32 + ((k % N) as f32 + 0.5) / N as f32 - x0;
+                    let dy = y as f32 + ((k / N) as f32 + 0.5) / N as f32 - y0;
+                    let (u, v) = ((dx * c + dy * s) / r, (-dx * s + dy * c) / (r * ratio));
+                    inside += usize::from(u * u + v * v <= 1.0);
+                }
+                let mut cover = inside as f32 / (N * N) as f32;
+                if threshold > 0.0 {
+                    cover = if cover > 1.0 - threshold { 1.0 } else { 0.0 };
+                }
+                let p = &mut px[y * w + x];
+                *p = p.max(cover * opacity);
+            }
+        }
+    }
+    px
+}
+
+/// Pixels neither clear nor fully painted: a soft edge's.
+fn soft_pixels(px: &[f32]) -> usize {
+    px.iter().filter(|&&v| v > 0.02 && v < 0.98).count()
+}
+
+/// A fresh copy with anti-aliasing off (its other switches as they are), its ends not thinned.
+fn aliased(set: &[(&str, f32)]) -> Rc<Brush> {
+    let mut all = vec![("start_thickness", 1.0), ("end_thickness", 1.0)];
+    all.extend_from_slice(set);
+    brush(0, &all, FRESH_A & !crate::format::switch::ANTI_ALIASING, FRESH_B)
+}
+
+/// The report's stroke at 45 px: a slow line across, and the ink down its middle column.
+fn line_45(b: &Rc<Brush>) -> (Vec<f32>, f32) {
+    let points: Vec<(f32, f32)> = (0..=60).map(|k| (40.0 + 5.0 * k as f32, 50.3)).collect();
+    let px = laid(&drawn(b, 45.0, &points), 400, 100);
+    let middle = (0..100).map(|y| px[y * 400 + 200]).sum();
+    (px, middle)
+}
+
+/// A brush's thickness is its stroke's width (the slider's px a diameter, not a radius: a 30 px pen
+/// measured 28 to 30 px across in the other app), with anti-aliasing on or off; with it off, a
+/// stroke under a pixel thin still lays whole pixels, as the app raises the least thickness to 1 px.
+#[test]
+fn a_stroke_is_as_wide_as_its_thickness_and_never_under_a_pixel_without_anti_aliasing() {
+    let smooth = brush(0, &[("start_thickness", 1.0), ("end_thickness", 1.0)], FRESH_A, FRESH_B);
+    let (_, on) = line_45(&smooth);
+    let (_, off) = line_45(&aliased(&[]));
+    println!("45 px: {on:.2} px across with anti-aliasing, {off:.2} without");
+    assert!((on - 45.0).abs() <= 1.0, "anti-aliased: {on}");
+    assert!((off - 45.0).abs() <= 1.0 && off.fract() == 0.0, "aliased, whole pixels: {off}");
+    // 0.4 px thin: nothing at all once made hard, unless it is a pixel at least
+    let points: Vec<(f32, f32)> = (0..=40).map(|k| (40.0 + 5.0 * k as f32, 50.3)).collect();
+    let px = laid(&drawn(&aliased(&[]), 0.4, &points), 400, 100);
+    let painted = px.iter().filter(|&&v| v > 0.5).count();
+    println!("0.4 px without anti-aliasing: {painted} pixels painted");
+    assert!(painted >= 190, "a pixel-wide line across 200 px: {painted}");
+}
+
+/// With anti-aliasing off every pixel a stroke lays is painted fully or not at all (hard,
+/// pixel-stepped edges, also on a slant and for a Double brush's outline and body); on, its edges
+/// are soft.
+#[test]
+fn without_anti_aliasing_a_stroke_has_hard_pixel_edges() {
+    let slant: Vec<(f32, f32)> = (0..=60).map(|k| (40.0 + 5.0 * k as f32, 20.0 + 1.1 * k as f32)).collect();
+    let smooth = brush(0, &[("start_thickness", 1.0), ("end_thickness", 1.0)], FRESH_A, FRESH_B);
+    let soft = soft_pixels(&laid(&drawn(&smooth, 21.0, &slant), 400, 100));
+    let hard = soft_pixels(&laid(&drawn(&aliased(&[]), 21.0, &slant), 400, 100));
+    let double = {
+        let mut ibis = aliased(&[]).ibis.clone();
+        ibis.set_kind(2);
+        Rc::new(load(&crate::brush::data_of(&ibis, &[None, None, None])).unwrap())
+    };
+    let outlined = soft_pixels(&laid(&drawn(&double, 21.0, &slant), 400, 100));
+    println!("soft pixels on a slant: {soft} anti-aliased, {hard} without, {outlined} Double without");
+    assert!(soft > 200, "anti-aliased edges are soft: {soft}");
+    assert_eq!((hard, outlined), (0, 0), "no soft pixel without anti-aliasing");
+}
+
+/// A tap of a brush squashed upright (aspect -60 %) without anti-aliasing lays a dot of whole
+/// pixels: as tall as its thickness and as narrow as its aspect makes it, upright.
+#[test]
+fn a_tap_without_anti_aliasing_lays_a_dot_of_whole_pixels_its_aspect_shapes() {
+    let b = aliased(&[("aspect", -0.6)]);
+    let px = laid(&drawn(&b, 20.0, &[(50.3, 50.6)]), 100, 100);
+    let rows: Vec<usize> = (0..100).filter(|&y| (0..100).any(|x| px[y * 100 + x] > 0.5)).collect();
+    let cols: Vec<usize> = (0..100).filter(|&x| (0..100).any(|y| px[y * 100 + x] > 0.5)).collect();
+    let (tall, wide) = (rows.len(), cols.len());
+    println!("dot: {wide} x {tall} px, {} soft pixels", soft_pixels(&px));
+    assert_eq!(soft_pixels(&px), 0, "whole pixels");
+    assert!((19..=21).contains(&tall), "as tall as its thickness: {tall}");
+    assert!((8..=10).contains(&wide), "as narrow as 1 - 0.95 x 60 % of it: {wide}");
+}

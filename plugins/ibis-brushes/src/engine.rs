@@ -9,6 +9,9 @@
 //! - Pressure sets thickness and opacity (through their curves, smooth through their points, when
 //!   switched on), speed sets thickness, opacity and blur; jitter moves, sizes, fades, spaces, turns
 //!   and colours each dab; blur picks a softer round tip.
+//! - With anti-aliasing off, each dab says its tip is hard (the dab's threshold word): the pixels
+//!   it covers half of or more paint fully and the rest not at all, so its edges step by whole
+//!   pixels; and no dab is under a pixel across.
 //! - Scatter lays particles (density of them a dab, their size a share of the thickness) within
 //!   the dab's round. Double lays an outline in the current colour and its body over it in the
 //!   brush's own colour; Watercolor lays a mix of its colour and the colour it picked up, carried
@@ -33,6 +36,11 @@ const SPEED_WINDOW: f32 = 50.0;
 const WATER_STRENGTH: f32 = 0.3;
 /// The least spacing, canvas pixels.
 const LEAST_STEP: f32 = 0.5;
+/// A brush with anti-aliasing off: each pixel its tip covers half of or more paints fully, the rest
+/// not at all, and a dab is never under a pixel across (turning anti-aliasing off raises the least
+/// thickness to 1 px).
+pub const HARD_THRESHOLD: f32 = 0.5;
+pub const HARD_LEAST: f32 = 1.0;
 
 /// What a stroke starts with: the colour, the size the slider asks for (canvas pixels) and a seed.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +88,9 @@ pub struct Dab {
     pub alpha: f32,
     /// How strongly the brush's texture shows in it (0..1).
     pub texture: f32,
+    /// A threshold that makes its tip hard (0 none): each pixel it covers past it paints fully,
+    /// the rest not at all, as a brush with anti-aliasing off draws.
+    pub threshold: f32,
 }
 
 pub const OWN_COLOUR: u32 = 4;
@@ -108,7 +119,8 @@ impl Dab {
             0,
             0,
             0,
-            0,
+            f(self.threshold),
+            // none under the threshold paints
             0,
             f(self.paint_share),
             0,
@@ -447,6 +459,9 @@ impl Stroke {
         if diameter < 0.05 || opacity <= 0.0 {
             return;
         }
+        // anti-aliasing off: hard pixels, never thinner than one
+        let hard = i.switches() & switch::ANTI_ALIASING == 0;
+        let diameter = if hard { diameter.max(HARD_LEAST) } else { diameter };
         // where: jittered within its round, or across the stroke only
         let (mut x, mut y) = (q.x, q.y);
         let spread = i.get("jitter_position") * diameter;
@@ -478,6 +493,7 @@ impl Stroke {
             flow: i.get("pattern_opacity"),
             tip,
             texture: if brush.pictures[1].is_some() { i.get("texture_opacity").clamp(0.0, 1.0) } else { 0.0 },
+            threshold: if hard { HARD_THRESHOLD } else { 0.0 },
             ..Dab::default()
         };
         match i.kind() {
@@ -531,6 +547,9 @@ impl Stroke {
             p.x = dab.x + a.cos() * d;
             p.y = dab.y + a.sin() * d;
             p.diameter = size * if per_particle { 1.0 - jitter_thickness * s } else { 1.0 };
+            if p.threshold > 0.0 && p.diameter >= 0.05 {
+                p.diameter = p.diameter.max(HARD_LEAST);
+            }
             if p.diameter >= 0.05 {
                 self.out.push(p);
             }

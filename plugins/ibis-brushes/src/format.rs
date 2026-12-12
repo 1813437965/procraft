@@ -116,6 +116,8 @@ const LATE_VERSION: u32 = 140100;
 
 /// Switches A (the u32 at 0x38) and B (after the seven numbers past the blur shape), by bit.
 pub mod switch {
+    /// Anti-aliasing: off, the brush lays hard, pixel-stepped edges (on in a fresh copy).
+    pub const ANTI_ALIASING: u32 = 1 << 0;
     pub const FOLLOWING_ROTATION: u32 = 1 << 1;
     pub const JITTER_COLOUR_PER_STROKE: u32 = 1 << 11;
     pub const JITTER_COLOUR_PER_ENDPOINT: u32 = 1 << 10;
