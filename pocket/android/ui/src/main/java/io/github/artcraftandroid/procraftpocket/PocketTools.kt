@@ -324,6 +324,9 @@ sealed class ActionRow(val name: String) {
     class Switch(name: String, val on: Boolean, val change: (Boolean) -> Unit) : ActionRow(name)
     class Value(name: String, val value: String, val act: () -> Unit = {}) : ActionRow(name)
     class Slider(name: String, val value: Float, val change: (Float) -> Unit) : ActionRow(name)
+
+    /** A value at the right picked from a menu of [choices] that opens at the row, [chosen] checked. */
+    class Choice(name: String, val choices: List<String>, val chosen: Int, val pick: (Int) -> Unit) : ActionRow(name)
 }
 
 /** Export time-lapse video: all of it, or cut to 30 seconds (a tap beside the alert: neither). */
@@ -388,7 +391,13 @@ fun newTextInfo(rgb: List<Float>, style: String): TextInfo = TextInfo(
 )
 
 /** Actions' rows for [tab], in their grouped cards; Add's first card asks for what [add] is given. */
-fun actionGroups(tab: ActionsTab, vm: PocketViewModel, session: CanvasSession?, add: (AddAsk) -> Unit = {}): List<List<ActionRow>> = when (tab) {
+fun actionGroups(
+    tab: ActionsTab,
+    vm: PocketViewModel,
+    session: CanvasSession?,
+    switchInterface: ((String?) -> Unit)? = null,
+    add: (AddAsk) -> Unit = {},
+): List<List<ActionRow>> = when (tab) {
     ActionsTab.Add -> listOf(
         ADD_ROWS.map { (name, ask) -> ActionRow.Plain(name) { add(ask) } },
         listOf(
@@ -426,7 +435,7 @@ fun actionGroups(tab: ActionsTab, vm: PocketViewModel, session: CanvasSession?, 
         listOf(ActionRow.Switch("Time-lapse Recording", vm.timeLapse.recording) { vm.setTimeLapseRecording(it) }),
         listOf(ActionRow.Plain("Export time-lapse video", enabled = vm.timeLapse.count() > 0) { askTimeLapseLength(vm, session) }),
     )
-    ActionsTab.Prefs -> listOf(
+    ActionsTab.Prefs -> listOfNotNull(
         listOf(
             ActionRow.Switch("Light interface", vm.lightInterface) { vm.changeLightInterface(it) },
             ActionRow.Switch("Right-hand interface", vm.rightHanded) { vm.changeRightHanded(it) },
@@ -442,6 +451,10 @@ fun actionGroups(tab: ActionsTab, vm: PocketViewModel, session: CanvasSession?, 
         ),
         listOf(ActionRow.Switch("Tip Attachment", vm.tipAttached) { vm.changeInput(tip = it) }),
         listOf(ActionRow.Plain("Delays & Timers") { vm.delaysOpen = true }),
+        // an app carrying the full interface too: the switch to it, the artwork open taken along
+        switchInterface?.let { to ->
+            listOf(ActionRow.Choice("Interface", INTERFACE_CHOICES, INTERFACE_SHOWN) { if (interfaceSwitchPicked(it)) vm.leaveForSwitch(to) })
+        },
     )
     ActionsTab.Help -> listOf(
         listOf(ActionRow.Plain("Restore brush libraries") { session?.restoreShippedBrushes(); vm.changed() }),
@@ -490,7 +503,7 @@ fun ActionsSheet(vm: PocketViewModel, session: CanvasSession) {
         }
         Spacer(Modifier.height(8.dp))
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            for (group in actionGroups(tab, vm, session) { add(it) }) {
+            for (group in actionGroups(tab, vm, session, LocalInterfaceSwitch.current) { add(it) }) {
                 (group.firstOrNull() as? ActionRow.Header)?.let { SectionHeader(it.name) }
                 RowGroup {
                     for (row in group) {
@@ -502,6 +515,7 @@ fun ActionsSheet(vm: PocketViewModel, session: CanvasSession) {
                             is ActionRow.Slider -> Box(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                                 SliderRow(row.name, row.value, width = Dp.Unspecified) { row.change(it) }
                             }
+                            is ActionRow.Choice -> ChoiceRow(row)
                         }
                     }
                 }

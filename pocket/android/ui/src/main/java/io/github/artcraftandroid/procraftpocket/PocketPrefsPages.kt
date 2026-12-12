@@ -18,6 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,33 +138,69 @@ fun DelaysSheet(vm: PocketViewModel) {
  */
 @Composable
 fun BrushScalingMenu(vm: PocketViewModel) {
-    val c = LocalPocketColors.current
     val s = PocketSize
     BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { vm.brushScalingOpen = false } }) {
-        val shape = SmoothCornerShape(s.MenuCorner)
-        Column(
-            Modifier.offset(maxWidth - s.MenuRight - s.MenuWidth, s.BrushScalingMenuTop).width(s.MenuWidth).shadow(14.dp, shape).clip(shape)
-                .background(c.popup).padding(vertical = s.MenuInset, horizontal = s.MenuInset),
+        CheckMenu(
+            listOf("Relative to canvas", "Relative to screen"),
+            if (vm.brushOnScreen) 1 else 0,
+            Modifier.offset(maxWidth - s.MenuRight - s.MenuWidth, s.BrushScalingMenuTop),
         ) {
-            for ((label, onScreen) in listOf("Relative to canvas" to false, "Relative to screen" to true)) {
-                val on = vm.brushOnScreen == onScreen
-                Row(
-                    Modifier.width(s.MenuWidth - s.MenuInset * 2).height(s.MenuRow).clickable {
-                        vm.changeBrushScaling(onScreen)
-                        vm.brushScalingOpen = false
-                    }.padding(start = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label, Modifier.weight(1f), color = c.title, fontSize = 17.sp, maxLines = 1)
-                    Box(
-                        Modifier.size(24.dp).clip(CircleShape).background(if (on) c.accent else androidx.compose.ui.graphics.Color.Transparent)
-                            .then(if (on) Modifier else Modifier.border(1.5.dp, c.secondaryText, CircleShape)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (on) Icon(PcIcons.Tick, null, Modifier.size(16.dp), tint = c.onAccent)
-                    }
-                    Box(Modifier.width(8.dp))
+            vm.changeBrushScaling(it == 1)
+            vm.brushScalingOpen = false
+        }
+    }
+}
+
+/**
+ * A row of Actions whose value is picked from a menu: the value at the right in the accent colour;
+ * a tap opens the menu at the row's right, as Brush scaling's, and a pick (or a tap beside it) closes it.
+ */
+@Composable
+fun ChoiceRow(row: ActionRow.Choice) {
+    val c = LocalPocketColors.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        GroupRow(row.name, onClick = { open = true }) { Text(row.choices.getOrElse(row.chosen) { "" }, color = c.accent, fontSize = 17.sp) }
+        if (open) {
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.TopEnd,
+                onDismissRequest = { open = false },
+                properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+            ) {
+                CheckMenu(row.choices, row.chosen, Modifier.padding(end = PocketSize.MenuRight)) {
+                    open = false
+                    row.pick(it)
                 }
+            }
+        }
+    }
+}
+
+/** A floating menu of [choices], [chosen] checked: a tap on one picks it. */
+@Composable
+fun CheckMenu(choices: List<String>, chosen: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+    val c = LocalPocketColors.current
+    val s = PocketSize
+    val shape = SmoothCornerShape(s.MenuCorner)
+    Column(
+        modifier.width(s.MenuWidth).shadow(14.dp, shape).clip(shape)
+            .background(c.popup).padding(vertical = s.MenuInset, horizontal = s.MenuInset),
+    ) {
+        choices.forEachIndexed { i, label ->
+            val on = i == chosen
+            Row(
+                Modifier.width(s.MenuWidth - s.MenuInset * 2).height(s.MenuRow).clickable { onPick(i) }.padding(start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, Modifier.weight(1f), color = c.title, fontSize = 17.sp, maxLines = 1)
+                Box(
+                    Modifier.size(24.dp).clip(CircleShape).background(if (on) c.accent else androidx.compose.ui.graphics.Color.Transparent)
+                        .then(if (on) Modifier else Modifier.border(1.5.dp, c.secondaryText, CircleShape)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (on) Icon(PcIcons.Tick, null, Modifier.size(16.dp), tint = c.onAccent)
+                }
+                Box(Modifier.width(8.dp))
             }
         }
     }

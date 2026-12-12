@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.procraft.ui
 
+import io.github.artcraftandroid.procraft.InterfaceSwitch
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -170,6 +171,8 @@ fun ActionsPanel(vm: CanvasViewModel, arrowX: Dp, modifier: Modifier = Modifier)
     }
     // Brush scaling's menu is open
     var scalingMenu by remember { mutableStateOf(false) }
+    // Interface's menu (Pocket / Full) is open
+    var interfaceMenu by remember { mutableStateOf(false) }
     // a PDF waiting on its quality
     var pdfAsking by remember { mutableStateOf<CanvasViewModel.Export?>(null) }
     // made outside the panel, which may be closed meanwhile; cancelled or failed (that is told),
@@ -307,7 +310,7 @@ fun ActionsPanel(vm: CanvasViewModel, arrowX: Dp, modifier: Modifier = Modifier)
             ),
             listOf(Act("Export time-lapse video", onClick = { exportingVideo = true }.takeIf { vm.timeLapseRecorded })),
         )
-        4 -> listOf(
+        4 -> listOfNotNull(
             listOf(
                 Toggle("Light interface", vm.lightInterface) { vm.changeLightInterface(it) },
                 Toggle("Right-hand interface", vm.rightHanded) { vm.changeRightHanded(it) },
@@ -331,6 +334,8 @@ fun ActionsPanel(vm: CanvasViewModel, arrowX: Dp, modifier: Modifier = Modifier)
                 Slide("Selection mask visibility", "%.1f%%".format(vm.selectionVisibility * 100f), vm.selectionVisibility, onChange = vm::changeSelectionVisibility),
             ),
             listOf(Toggle("Size & Opacity sidebar", vm.showSideBar) { vm.showSideBar = it }),
+            // an app carrying the phone interface too: the switch to it, the artwork open taken along
+            vm.switchToPhone?.let { listOf(Act(INTERFACE_ROW, value = InterfaceSwitch.CHOICES[InterfaceSwitch.FULL_ROW]) { interfaceMenu = true }) },
         )
         else -> listOf(
             listOf(
@@ -436,6 +441,19 @@ fun ActionsPanel(vm: CanvasViewModel, arrowX: Dp, modifier: Modifier = Modifier)
                                         scalingMenu = false
                                     },
                                     onDismiss = { scalingMenu = false },
+                                )
+                            }
+                            // Interface's menu at its row, the first of its group
+                            if (rows.any { it is Act && it.label == INTERFACE_ROW }) MenuPresence(interfaceMenu, androidx.compose.ui.graphics.TransformOrigin(0f, 0f)) { look ->
+                                ChoiceMenu(
+                                    look,
+                                    InterfaceSwitch.CHOICES, InterfaceSwitch.FULL_ROW, offsetY = (-8).dp,
+                                    onPick = {
+                                        interfaceMenu = false
+                                        val to = vm.switchToPhone
+                                        if (to != null && InterfaceSwitch.switchPicked(it)) vm.leaveForSwitch(to)
+                                    },
+                                    onDismiss = { interfaceMenu = false },
                                 )
                             }
                         }
@@ -1123,6 +1141,9 @@ private fun PluginFolderRow(folder: io.github.artcraftandroid.procraft.core.Plug
         }
     }
 }
+
+/** Prefs' row switching to the phone interface (Pocket / Full). */
+private const val INTERFACE_ROW = "Interface"
 
 /** A setting on a card named at every step: its label, the one chosen in blue; a tap opens a menu of them. */
 @Composable
