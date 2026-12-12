@@ -195,6 +195,16 @@
             </intent-filter>
         </activity>
 
+        <!-- the phone interface (Pocket), when it is the one chosen (Prefs' Pocket / Full): started by
+             MainActivity, which stays the launcher's and the files' way in; upright, the canvas
+             keeping its surface through other changes -->
+        <activity
+            android:name=".PocketActivity"
+            android:configChanges="screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.ProCraftPocket" />
+
         <!-- the app's settings: also what Android's page for the app links to -->
         <activity
             android:name=".SettingsActivity"
@@ -242,6 +252,16 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
+        </provider>
+        <!-- what the phone interface shares (palettes, layers, artworks): from the cache's share folder only -->
+        <provider
+            android:name="io.github.artcraftandroid.procraftpocket.PocketShareProvider"
+            android:authorities="${applicationId}.pocketshare"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/pocket_share_paths" />
         </provider>
         <!-- artworks dragged out of the gallery, made when another app opens them -->
         <provider

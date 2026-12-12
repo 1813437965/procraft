@@ -72,6 +72,14 @@ class MainActivity : ComponentActivity() {
         runCatching { pluginFilePicker.launch(types) }.onFailure { AppLog.e("ProCraft", "opening the file picker for a plugin", it) }.isSuccess
     }
 
+    /** This start went on to the phone interface: nothing of the full one's was made, nor is let go. */
+    private var handedOn = false
+
+    // Prefs' Pocket / Full: to the phone interface, the artwork that was open (saved and closed) opened there
+    private val phoneSwitcher: (String?) -> Unit = { dir ->
+        InterfaceSwitch.switch(this, io.github.artcraftandroid.procraft.core.InterfaceChoice.PHONE, dir)
+    }
+
     // Project canvas: the presentation on a second display, and the displays coming and going
     private var projection: ProjectionPresentation? = null
     private val displays by lazy { getSystemService(DisplayManager::class.java) }
@@ -82,6 +90,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // the phone interface chosen (Prefs' Pocket / Full): it shows instead, handed what this was
+        // started with, before anything of the full interface's is made
+        if (InterfaceSwitch.chosen(this) == io.github.artcraftandroid.procraft.core.InterfaceChoice.PHONE) {
+            super.onCreate(savedInstanceState)
+            handedOn = true
+            startActivity(InterfaceSwitch.intentFor(this, io.github.artcraftandroid.procraft.core.InterfaceChoice.PHONE, intent, null))
+            finish()
+            return
+        }
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // the log's file first, so that what follows is in it
@@ -105,6 +122,7 @@ class MainActivity : ComponentActivity() {
         vm.pickBrushFile = brushPickerOpener
         vm.openPluginFolderPicker = pluginFolderOpener
         vm.pluginFiles.opener = pluginFileOpener
+        vm.switchToPhone = phoneSwitcher
         // made here, not inside the flow's read-only snapshot, where its setup can't write state
         val model = vm
         // laid out left to right in every language, as the original is: a right-to-left one
@@ -124,6 +142,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         importOpened(intent)
+        // an artwork the phone interface had open as it switched here
+        if (savedInstanceState == null) openHandedOver(intent)
+    }
+
+    /** Opens the artwork the phone interface switched here with, once. */
+    private fun openHandedOver(intent: android.content.Intent?) {
+        val dir = intent?.getStringExtra(InterfaceSwitch.OPEN_ARTWORK) ?: return
+        intent.removeExtra(InterfaceSwitch.OPEN_ARTWORK)
+        vm.openFolder(java.io.File(dir))
     }
 
     /** The app as installed and the system it runs on, as one text: it differs once either is updated. */
@@ -135,6 +162,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         importOpened(intent)
+        openHandedOver(intent)
     }
 
     /**
@@ -347,6 +375,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (handedOn) return super.onDestroy()
+        if (vm.switchToPhone === phoneSwitcher) vm.switchToPhone = null
         if (vm.hideSystemBars === barsHider) vm.hideSystemBars = null
         if (vm.pickBrushFile === brushPickerOpener) vm.pickBrushFile = null
         if (vm.openPluginFolderPicker === pluginFolderOpener) vm.openPluginFolderPicker = null

@@ -64,6 +64,14 @@ class ArtworkStore private constructor(val root: File, private val core: CoreArt
     /** The artwork changed last, in the gallery or a stack (each is saved when it is left). */
     fun mostRecent(): Artwork? = core.mostRecent()?.let(::artwork)
 
+    /** The artwork saved in [dir], in the gallery or a stack; none if it isn't there. */
+    fun artworkAt(dir: File): Artwork? {
+        val entries = list()
+        return (entries + entries.filterIsInstance<Stack>().flatMap { list(it.dir) })
+            .filterIsInstance<Artwork>()
+            .firstOrNull { it.dir.canonicalPath == dir.canonicalPath }
+    }
+
     fun newFolder(at: File = root): File = File(core.newFolder(folder(at)))
 
     /** What the [plugins] bring in from a folder of theirs as the gallery opens (a long call, not for the main thread). */

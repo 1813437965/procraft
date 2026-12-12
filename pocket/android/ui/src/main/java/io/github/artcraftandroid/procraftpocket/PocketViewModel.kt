@@ -1792,8 +1792,17 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         // on the gallery, a stack's artworks shown go back to the gallery's own
         val canvas = screen as? PocketScreen.Canvas ?: return (openStack != null).also { if (it) closeStack() }
         val s = session ?: return true.also { leaveCanvas(canvas, null) }
-        if (leaving) return true
-        // saved first, as the tablet leaves: an artwork is never left with work only in memory
+        leaveSaving(canvas, s)
+        return true
+    }
+
+    /**
+     * Leaves [canvas], its artwork [s] saved first, as the tablet leaves: an artwork is never left
+     * with work only in memory. A save that fails asks (the person may stay); once left and its
+     * session let go, [after].
+     */
+    private fun leaveSaving(canvas: PocketScreen.Canvas, s: CanvasSession, after: (() -> Unit)? = null) {
+        if (leaving) return
         stopPlaying()
         leaving = true
         viewModelScope.launch {
@@ -1803,20 +1812,36 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                 leaving = false
             }
             if (session !== s) return@launch
-            when (val next = leaveNext(outcome) { if (session === s) leaveCanvas(canvas, s) }) {
+            when (val next = leaveNext(outcome) { if (session === s) leaveCanvas(canvas, s, after) }) {
                 LeaveNext.Go -> {
                     told(null)
-                    leaveCanvas(canvas, s)
+                    leaveCanvas(canvas, s, after)
                 }
                 // still open, kept saved again: the person chooses
                 is LeaveNext.Ask -> alert = next.alert
                 is LeaveNext.GoTelling -> {
-                    leaveCanvas(canvas, s)
+                    leaveCanvas(canvas, s, after)
                     tell(next.words)
                 }
             }
         }
-        return true
+    }
+
+    /**
+     * The other interface was picked (Prefs' Pocket / Full): the artwork open is saved and left as
+     * Back leaves it, its session let go, then [then] hears its folder (none if the gallery showed),
+     * for the other interface to open. A save that fails asks first, as Back does.
+     */
+    fun leaveForSwitch(then: (String?) -> Unit) {
+        val canvas = screen as? PocketScreen.Canvas ?: return then(null)
+        val s = session ?: return leaveCanvas(canvas, null) { then(canvas.dir) }
+        leaveSaving(canvas, s) { then(canvas.dir) }
+    }
+
+    /** Opens the artwork saved in [dir] (one the other interface had open as it switched here); nothing if none is there or one is open. */
+    fun openFolder(dir: String) {
+        if (!File(dir, "artwork.json").isFile) return
+        start { CanvasSession.open(dir) to dir }
     }
 
     /** The open artwork is being saved to leave it: Back waits. */
@@ -1826,7 +1851,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
      * Goes back from [canvas] to the gallery (or the stack it was opened from), its artwork [s]
      * saved there or left without saving: its brushes kept, its memory let go.
      */
-    private fun leaveCanvas(canvas: PocketScreen.Canvas, s: CanvasSession?) {
+    private fun leaveCanvas(canvas: PocketScreen.Canvas, s: CanvasSession?, after: (() -> Unit)? = null) {
         val waitFor = released
         screen = backFrom(canvas) ?: PocketScreen.Gallery
         session = null
@@ -1858,7 +1883,10 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                 withTimeoutOrNull(RELEASE_WAIT_MS) { waitFor.await() }
                 s.close()
                 refresh()
+                after?.invoke()
             }
+        } else {
+            after?.invoke()
         }
     }
 

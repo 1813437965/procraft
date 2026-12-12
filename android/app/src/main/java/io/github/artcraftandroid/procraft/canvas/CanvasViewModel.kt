@@ -7428,6 +7428,41 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     var pickBrushFile: (() -> Unit)? = null
 
     /**
+     * Prefs' Pocket / Full: the switch to the phone interface, given by the activity (an app with
+     * both); it hears the folder of the artwork that was open, saved and closed first. None given, no row.
+     */
+    var switchToPhone: ((String?) -> Unit)? = null
+
+    /**
+     * Leaves for the other interface: the artwork open saved and closed as the gallery's button
+     * closes it (a save that fails asks first: staying, nothing switches), then [then] hears its
+     * folder, none if the gallery showed.
+     */
+    fun leaveForSwitch(then: (String?) -> Unit) {
+        if (session == null) return then(null)
+        val dir = artworkDir?.path
+        closeArtwork { then(dir) }
+    }
+
+    /**
+     * Opens the artwork saved in [dir] (one the phone interface had open as it switched here) once
+     * the window has its size, as the Recent artwork widget's; nothing if it isn't in the gallery
+     * or one is open.
+     */
+    fun openFolder(dir: File) {
+        if (opening || session != null) return
+        viewModelScope.launch {
+            var waited = 0L
+            while (windowPx.width <= 1 && waited < WINDOW_WAIT_MS) {
+                kotlinx.coroutines.delay(CANVAS_POLL_MS)
+                waited += CANVAS_POLL_MS
+            }
+            val a = withContext(Dispatchers.IO) { store.artworkAt(dir) } ?: return@launch
+            openArtwork(a)
+        }
+    }
+
+    /**
      * A brush, set or library file from elsewhere, with the import card: it joins the library and
      * its set is shown, or comes in as a library of its own, in use (not if the card's Cancel was
      * tapped meanwhile).
