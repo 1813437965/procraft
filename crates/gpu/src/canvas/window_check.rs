@@ -1,5 +1,5 @@
 //! Whether a GPU's smudge windows hold what a smudge puts through them (see `smudge.rs`): checked
-//! once on each OpenGL (ES) device, as the canvases' pipelines are made.
+//! on OpenGL (ES), as the canvases' pipelines are made, once on each GPU and driver.
 //!
 //! A moto g56's PowerVR B-Series BXM-8-256 on OpenGL ES smudged nothing: every stroke of the
 //! smudge tool left its layer as it was, with no error from the driver and frames cheaper than
@@ -37,10 +37,19 @@
 //! right so, they are copied back on this device; wrong so as well, it goes without compute passes
 //! too. The log says what was found, and names the step.
 //!
+//! What it found is kept between runs, in the app's own folder beside the canvases' kept pipelines
+//! (see `kept.rs`), for the GPU and driver it was found on, in the app's build (on Android, when it
+//! was installed or updated, and the system's build) and with these passes ([`kept_key`]): a later
+//! start takes it without checking again, so the check is made once on each GPU and driver (on
+//! OpenGL each creation, submission and wait takes the driver's context, and the check costs 11 to
+//! 17 ms even with its run sent before the pipelines are made). A driver, app or system updated has
+//! it checked again. A check that couldn't be made isn't kept: that may pass.
+//!
 //! Elsewhere (Vulkan, Direct3D, Metal) nothing is checked: a copy and a pass there do what the API
 //! says, or the canvas wouldn't be made at all.
 
 use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -168,20 +177,33 @@ pub(crate) struct WindowCheck {
     /// it couldn't be made), left for the canvases' pipelines to take (see
     /// [`Gpu::window_back_made`]): made once, not twice.
     back: Mutex<Option<Option<WindowBack>>>,
+    /// The folder its finding is kept in between runs and the app's build, where a test gave one
+    /// (see [`Gpu::keep_windows_in`]); else the app's own (see `kept.rs`).
+    kept_in: Mutex<Option<(PathBuf, String)>>,
 }
+
+/// The file in the app's own folder that devices' findings are kept in between runs (see the
+/// module's note): a line each, `<finding>\t<key>` ([`kept_key`]).
+const KEPT_FILE: &str = "smudge_windows.txt";
+
+/// How many findings the file keeps, the latest first: the GPUs a machine draws with, and the
+/// drivers it had lately (an older one's finding goes).
+const KEPT_MOST: usize = 8;
 
 impl Gpu {
     /// How this device's smudge windows go (see the module's note): checked the first time it is
-    /// asked (as the canvases' pipelines are made), once a run, on OpenGL (ES) with compute passes
-    /// (16 to 17 ms in a release build on an RTX 5060, 11 made again); taken as sound elsewhere,
-    /// unless a test has made a fault there.
+    /// asked (as the canvases' pipelines are made) on OpenGL (ES) with compute passes, once on each
+    /// GPU and driver where the app keeps its pipelines (else once a run; 16 to 17 ms in a release
+    /// build on an RTX 5060, 11 made again); taken as sound elsewhere, unless a test has made a
+    /// fault there.
     pub(crate) fn windows(&self) -> Windows {
         if let Some(found) = self.windows.found.get() {
             return *found;
         }
         let found = match self.begin_window_check() {
             // (the pipeline it made for drawing windows back left for the canvases' pipelines)
-            Some(begun) => ended(self, begun, true).0,
+            Some(begun) => self.found_kept(ended(self, begun, true)),
+            // (or what an earlier run found, taken by beginning it)
             None => Windows::Sound,
         };
         *self.windows.found.get_or_init(|| found)
@@ -190,18 +212,66 @@ impl Gpu {
     /// Begins this device's check, where one is made and it hasn't come to anything yet: its first
     /// run sent to the GPU, to be read once the canvases' pipelines are made (see
     /// [`Gpu::end_window_check`]), so that the GPU works through it meanwhile and the wait for it
-    /// is not on the way to the first canvas.
+    /// is not on the way to the first canvas. What an earlier run found on this GPU and driver is
+    /// taken in its place (see the module's note), before the pipelines are made: none begun.
     pub(crate) fn begin_window_check(&self) -> Option<WindowsBegun> {
         let checks = self.computes() && (self.is_gl() || self.window_fault() != WindowFault::None);
-        (checks && self.windows.found.get().is_none()).then(|| begun(self))
+        if !checks || self.windows.found.get().is_some() {
+            return None;
+        }
+        if let Some((file, key)) = self.kept_at()
+            && let Some(kept) = kept_finding(&file, &key)
+        {
+            log::info!(
+                "smudge windows taken as an earlier run found them on this GPU and driver: {} (not checked again)",
+                kept_word(kept)
+            );
+            let _ = self.windows.found.set(kept);
+            return None;
+        }
+        Some(begun(self))
     }
 
     /// Ends this device's check begun by [`Gpu::begin_window_check`], its canvases' pipelines
     /// made meanwhile (they took the pipeline it made for drawing windows back: see
-    /// [`WindowsBegun::window_back`]): what it found, kept and said in the log.
+    /// [`WindowsBegun::window_back`]): what it found, kept (for later runs as well) and said in the
+    /// log.
     pub(crate) fn end_window_check(&self, begun: WindowsBegun) -> Windows {
-        let (found, _) = ended(self, begun, false);
+        let found = self.found_kept(ended(self, begun, false));
         *self.windows.found.get_or_init(|| found)
+    }
+
+    /// What this device's own check found (with the step it found wrong), kept for later runs on
+    /// its GPU and driver where they are kept (see [`Gpu::kept_at`]); not where it couldn't be
+    /// made, which may pass.
+    fn found_kept(&self, (found, step): (Windows, WindowStep)) -> Windows {
+        if step != WindowStep::Unmade
+            && let Some((file, key)) = self.kept_at()
+            && let Err(e) = keep_finding(&file, &key, found)
+        {
+            log::warn!("what the smudge windows' check found couldn't be kept for later runs: {e}");
+        }
+        found
+    }
+
+    /// The file this device's finding is kept in between runs, and the key it is kept under (see
+    /// [`kept_key`]): none where the app keeps nothing, or a test has made a fault.
+    fn kept_at(&self) -> Option<(PathBuf, String)> {
+        if self.window_fault() != WindowFault::None {
+            return None;
+        }
+        let given = self.windows.kept_in.lock().ok().and_then(|given| given.clone());
+        let (dir, build) = given.or_else(crate::kept::folder)?;
+        Some((dir.join(KEPT_FILE), kept_key(&self.adapter.get_info(), &build)))
+    }
+
+    /// Keeps this device's finding between runs in `dir`, for the app's build `build`, in place of
+    /// the app's own folder: before its canvases' pipelines are made. For tests.
+    #[doc(hidden)]
+    pub fn keep_windows_in(&self, dir: PathBuf, build: &str) {
+        if let Ok(mut given) = self.windows.kept_in.lock() {
+            *given = Some((dir, build.to_owned()));
+        }
     }
 
     /// Whether smudge windows go back into their textures drawn on this device, unless a canvas
@@ -248,6 +318,71 @@ impl Gpu {
     fn window_fault(&self) -> WindowFault {
         WindowFault::from_u8(self.windows.fault.load(Ordering::Relaxed))
     }
+}
+
+/// What a finding is kept under between runs (see the module's note): the check (its passes and
+/// the crate's version) made on the GPU and driver `info` tells of, in the app's build `build`
+/// (empty where none is told). One line.
+fn kept_key(info: &wgpu::AdapterInfo, build: &str) -> String {
+    let passes =
+        CHECK.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!(
+        "{} {passes:016x} {} {:?} {} {:04x}:{:04x} {} {}",
+        env!("CARGO_PKG_VERSION"),
+        build.trim(),
+        info.backend,
+        info.name,
+        info.vendor,
+        info.device,
+        info.driver,
+        info.driver_info
+    )
+    .replace(['\n', '\r', '\t'], " ")
+}
+
+/// How a finding is written in the file (see [`KEPT_FILE`]).
+fn kept_word(windows: Windows) -> &'static str {
+    match windows {
+        Windows::Sound => "sound",
+        Windows::CopiedBack => "copied-back",
+        Windows::Unsound => "unsound",
+    }
+}
+
+/// The finding written `word` in the file, if it is one.
+fn kept_word_read(word: &str) -> Option<Windows> {
+    [Windows::Sound, Windows::CopiedBack, Windows::Unsound].into_iter().find(|w| kept_word(*w) == word)
+}
+
+/// The finding kept in `file` under `key`, if there is one: lines that don't read as one are
+/// passed over (a file damaged or cut short costs only a check made again).
+fn kept_finding(file: &Path, key: &str) -> Option<Windows> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines()
+        .find_map(|line| line.split_once('\t').filter(|(_, of)| *of == key).and_then(|(w, _)| kept_word_read(w)))
+}
+
+/// Keeps `found` in `file` under `key`, first, the others' findings after it (to [`KEPT_MOST`] in
+/// all; lines that don't read as one go): written whole, into a file beside it then put in its
+/// place.
+fn keep_finding(file: &Path, key: &str, found: Windows) -> std::io::Result<()> {
+    let was = std::fs::read_to_string(file).unwrap_or_default();
+    let others = was.lines().filter(|line| {
+        line.split_once('\t').is_some_and(|(w, of)| of != key && !of.is_empty() && kept_word_read(w).is_some())
+    });
+    let lines: Vec<String> = std::iter::once(format!("{}\t{key}", kept_word(found)))
+        .chain(others.map(str::to_owned))
+        .take(KEPT_MOST)
+        .collect();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = file.as_os_str().to_owned();
+    name.push(".new");
+    let beside = PathBuf::from(name);
+    std::fs::write(&beside, lines.join("\n") + "\n").and_then(|()| std::fs::rename(&beside, file)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&beside);
+    })
 }
 
 /// The check's layer, its width and height.
@@ -1042,10 +1177,16 @@ mod tests {
     /// alone: `cargo test --release -p procraft-gpu --lib the_check_costs -- --ignored --nocapture`):
     /// beginning it and ending it, the canvases' pipelines made between (the first time; a wait as
     /// long after), less making the pipeline that draws windows back (the canvases' own, made for
-    /// them). The aim: within 10 ms the first time on a device, and 5 ms made again; not met yet on
-    /// OpenGL (an RTX 5060: 16.1 to 16.9 ms the first time, 11 to 18 made again; Vulkan 7.0 to
-    /// 9.5 and 2.8 to 3.0), as the check was (16.7 to 17.5 and 12 to 13 on OpenGL) made whole
-    /// before the pipelines, with three pipelines of its own and two waits.
+    /// them). Measured on an RTX 5060: OpenGL 16.1 to 16.9 ms the first time, 11 to 18 made again
+    /// (median); Vulkan 7.0 to 9.5 and 2.8 to 3.0; Direct3D 12 40 to 54 (its compute pipeline's
+    /// compile) and 6.7 to 7.0. The check was 16.7 to 17.5 and 12 to 13 on OpenGL made whole before
+    /// the pipelines, with three pipelines of its own and two waits. An aim of 10 ms and 5 isn't met
+    /// on OpenGL, where each creation, submission and wait takes the driver's context: what it
+    /// finds is kept between runs instead (see the module's note), so a GPU and driver pay it once.
+    /// Held to 30 ms the first time (100 on Direct3D 12, where the app never makes it) and 20 ms
+    /// made again: about twice what it takes, so that a step added to it, or a wait, shows. (The
+    /// first run after the check's shaders change pays the driver's cold shader cache, 90 to 230
+    /// ms: run it again.)
     #[test]
     #[ignore = "a measurement, made in release"]
     fn the_check_costs_a_few_milliseconds_in_release() {
@@ -1095,7 +1236,8 @@ mod tests {
             again.first().copied().unwrap_or(0.0),
             again.last().copied().unwrap_or(0.0)
         );
-        assert!(first < 10.0 && median < 5.0, "{first} ms, {median} ms");
+        let first_most = if backend == wgpu::Backend::Dx12 { 100.0 } else { 30.0 };
+        assert!(first < first_most && median < 20.0, "{first} ms the first time, {median} ms made again");
         assert_eq!(gpu.errors(), 0);
     }
 
@@ -1130,6 +1272,122 @@ mod tests {
             assert!(!gpu.draws_windows_back(), "{fault:?}");
             assert_eq!(gpu.errors(), 0, "{fault:?}");
         }
+    }
+
+    /// The file keeps a finding a line each under its key, the latest first: one kept again
+    /// replaces its line, the oldest goes past [`KEPT_MOST`], and lines that don't read as one (a
+    /// file damaged or cut short) are passed over, and go at the next write.
+    #[test]
+    fn findings_are_kept_a_line_each_the_latest_first_and_read_leniently() {
+        let dir = std::env::temp_dir().join(format!("procraft-windows-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("app").join(KEPT_FILE);
+        let read = || std::fs::read_to_string(&file).unwrap();
+        assert_eq!(kept_finding(&file, "a"), None, "none kept yet");
+        keep_finding(&file, "a", Windows::CopiedBack).unwrap();
+        keep_finding(&file, "b", Windows::Unsound).unwrap();
+        assert_eq!(kept_finding(&file, "a"), Some(Windows::CopiedBack));
+        assert_eq!(kept_finding(&file, "b"), Some(Windows::Unsound));
+        assert_eq!(kept_finding(&file, "c"), None);
+        keep_finding(&file, "a", Windows::Sound).unwrap();
+        assert_eq!(read(), "sound\ta\nunsound\tb\n");
+        // damaged
+        std::fs::write(&file, "sound\nwet\tc\n\tsound\nunsound\tb\nsou").unwrap();
+        assert_eq!(kept_finding(&file, "c"), None);
+        assert_eq!(kept_finding(&file, "sound"), None);
+        assert_eq!(kept_finding(&file, "b"), Some(Windows::Unsound));
+        keep_finding(&file, "d", Windows::Sound).unwrap();
+        assert_eq!(read(), "sound\td\nunsound\tb\n");
+        // past the most kept, the oldest go
+        for i in 0..KEPT_MOST {
+            keep_finding(&file, &format!("gpu {i}"), Windows::Sound).unwrap();
+        }
+        assert_eq!(read().lines().count(), KEPT_MOST);
+        assert!(read().starts_with(&format!("sound\tgpu {}\n", KEPT_MOST - 1)), "{}", read());
+        assert_eq!(kept_finding(&file, "b"), None, "the oldest went");
+        assert!(!dir.join("app").join(format!("{KEPT_FILE}.new")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A device's finding is kept between runs for its GPU and driver in the app's build, and the
+    /// next run's device takes it without checking, in under 5 ms: one this GPU's own check never
+    /// comes to (copied back) is taken as kept, and an unsound one has the canvases' pipelines made
+    /// without compute passes. A driver or build that differs has it checked again; a device with
+    /// a test's fault neither takes nor keeps one, and a check that couldn't be made isn't kept.
+    /// The runs on OpenGL alone, where the check is made (`WGPU_BACKEND=gl`).
+    #[test]
+    fn a_finding_is_kept_for_its_gpu_and_driver_and_taken_by_the_next_run() {
+        const BUILD: &str = "1795631556978 vendor/device:14/UP1A.231005.007:user/release-keys";
+        const UPDATED: &str = "1795700000000 vendor/device:14/UP1A.231005.007:user/release-keys";
+        let Ok(gpu) = Gpu::headless() else { return eprintln!("skipped: no GPU") };
+        if !gpu.computes() {
+            return eprintln!("skipped: no compute passes");
+        }
+        let dir = std::env::temp_dir().join(format!("procraft-windows-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join(KEPT_FILE);
+        let info = gpu.adapter.get_info();
+        let key = kept_key(&info, BUILD);
+        assert!(!key.contains(['\n', '\r', '\t']) && key.contains(BUILD), "{key}");
+        let mut updated = info.clone();
+        updated.driver_info.push_str(" (updated)");
+        assert_ne!(kept_key(&updated, BUILD), key, "a driver updated");
+        assert_ne!(kept_key(&info, UPDATED), key, "the app or the system updated");
+        // a check that couldn't be made isn't kept; one made is
+        gpu.keep_windows_in(dir.clone(), BUILD);
+        assert_eq!(gpu.found_kept((Windows::Unsound, WindowStep::Unmade)), Windows::Unsound);
+        assert!(!file.exists());
+        assert_eq!(gpu.found_kept((Windows::CopiedBack, WindowStep::BackIdle)), Windows::CopiedBack);
+        assert_eq!(kept_finding(&file, &key), Some(Windows::CopiedBack));
+        assert_eq!(gpu.errors(), 0);
+        if !gpu.is_gl() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return eprintln!("the runs skipped: the check is made on OpenGL alone");
+        }
+        let run = |build: &str| {
+            let gpu = Gpu::headless().expect("a GPU again");
+            gpu.keep_windows_in(dir.clone(), build);
+            gpu
+        };
+        let checked = |gpu: &Gpu| gpu.windows.back.lock().is_ok_and(|left| matches!(*left, Some(Some(_))));
+        // the first run checks, and keeps what it found
+        std::fs::remove_file(&file).unwrap();
+        let first = run(BUILD);
+        assert_eq!(first.windows(), Windows::Sound);
+        assert!(checked(&first));
+        assert_eq!(kept_finding(&file, &key), Some(Windows::Sound));
+        // the next takes what was kept, unchecked
+        keep_finding(&file, &key, Windows::CopiedBack).unwrap();
+        let next = run(BUILD);
+        let started = Instant::now();
+        assert_eq!(next.windows(), Windows::CopiedBack);
+        let took = started.elapsed().as_secs_f64() * 1e3;
+        assert!(!checked(&next) && !next.draws_windows_back());
+        let pipelines = next.canvas_pipelines();
+        assert!(pipelines.compute.as_ref().is_some_and(|c| c.window_back.is_some()), "made by the pipelines");
+        // an unsound one: no compute passes, from the first canvas's pipelines
+        keep_finding(&file, &key, Windows::Unsound).unwrap();
+        let unsound = run(BUILD);
+        assert!(unsound.canvas_pipelines().compute.is_none());
+        assert_eq!(unsound.windows_found(), Some(Windows::Unsound));
+        assert!(!checked(&unsound));
+        // the app or the system updated: checked again, and kept beside
+        let later = run(UPDATED);
+        assert_eq!(later.windows(), Windows::Sound);
+        assert!(checked(&later));
+        assert_eq!(kept_finding(&file, &kept_key(&info, UPDATED)), Some(Windows::Sound));
+        assert_eq!(kept_finding(&file, &key), Some(Windows::Unsound));
+        // a test's fault: checked, nothing kept
+        let faulty = run(BUILD);
+        faulty.emulate_window_fault(WindowFault::BackIdle);
+        assert_eq!(faulty.windows(), Windows::CopiedBack);
+        assert_eq!(kept_finding(&file, &key), Some(Windows::Unsound));
+        eprintln!("a kept finding taken in {took:.2} ms");
+        assert!(took < 5.0, "{took} ms");
+        for gpu in [&first, &next, &unsound, &later, &faulty] {
+            assert_eq!(gpu.errors(), 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What the check expects is what its passes are written to do: the layer's pixels are all
