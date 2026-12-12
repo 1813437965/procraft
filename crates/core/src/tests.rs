@@ -16133,10 +16133,25 @@ fn the_brushes_are_kept_in_their_folder_and_an_earlier_version_s_taken_in() {
     let s = CanvasSession::new(64, 64);
     assert!(!s.open_brushes(d.clone()));
     assert!(dir.join("seen.txt").exists());
-    // a brush chosen and kept, alone, then with the library: a new session opens on it
+    // a brush chosen and kept with no library kept yet: the library is kept whole with it (choices
+    // alone would be passed over as the next session opens), and a new session opens on it
     assert!(s.select_brush(0, 3));
     assert!(s.keep_brush_choices(d.clone()));
-    assert!(!dir.join("library.json").exists());
+    assert!(dir.join("library.json").exists());
+    let first = CanvasSession::new(64, 64);
+    assert!(first.open_brushes(d.clone()));
+    assert_eq!((first.current_brush().set, first.current_brush().index), (0, 3));
+    // the next choice kept alone: the library's file isn't written again
+    let library_written = std::fs::metadata(dir.join("library.json")).unwrap().modified().unwrap();
+    let library_text = std::fs::read(dir.join("library.json")).unwrap();
+    assert!(s.select_brush(0, 2));
+    assert!(s.keep_brush_choices(d.clone()));
+    assert_eq!(std::fs::metadata(dir.join("library.json")).unwrap().modified().unwrap(), library_written);
+    assert_eq!(std::fs::read(dir.join("library.json")).unwrap(), library_text);
+    let second = CanvasSession::new(64, 64);
+    assert!(second.open_brushes(d.clone()));
+    assert_eq!((second.current_brush().set, second.current_brush().index), (0, 2));
+    assert!(s.select_brush(0, 3));
     assert!(s.keep_brushes(d.clone()));
     let t = CanvasSession::new(64, 64);
     assert!(t.open_brushes(d.clone()));

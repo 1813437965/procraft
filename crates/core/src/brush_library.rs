@@ -2477,10 +2477,15 @@ impl CanvasSession {
 
     /// Keeps only the tools' brushes, the sets' choices and the brushes' sliders in folder `dir`
     /// (as [`Self::keep_brushes`] does with the library): for a brush chosen, the library as it
-    /// was. False if they couldn't be written.
+    /// was. With no library kept there yet (a first start that changed none), the library is kept
+    /// whole with them: [`Self::open_brushes`] reads choices only with their library, so they
+    /// would be passed over. False if they couldn't be written.
     pub fn keep_brush_choices(&self, dir: String) -> bool {
+        let (library, file) = self.files_in_use(std::path::Path::new(&dir));
+        if !library.is_file() {
+            return self.keep_brushes(dir);
+        }
         let _writing = library_writes();
-        let file = self.files_in_use(std::path::Path::new(&dir)).1;
         Self::write_choices(&file, &self.saved_brush_choices())
     }
 

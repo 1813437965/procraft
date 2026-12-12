@@ -145,4 +145,34 @@ mod tests {
         assert_eq!(other_interface(InterfaceChoice::Full), InterfaceChoice::Phone);
         assert_eq!(other_interface(InterfaceChoice::Phone), InterfaceChoice::Full);
     }
+
+    /// A switch takes the brush in use along: the full interface keeps its choices as it closes
+    /// the artwork (`keep_brush_choices`), the phone's keeps its library as it leaves one
+    /// (`keep_brushes`), and each opens the brushes folder (`open_brushes`) as an artwork opens,
+    /// so the interface switched to paints with the brush the other had.
+    #[test]
+    fn a_switch_takes_the_brush_in_use_along() {
+        let (_f, dir) = folder("brush-along");
+        let brushes = format!("{dir}/brushes");
+        let full = crate::CanvasSession::new(64, 64);
+        assert!(!full.open_brushes(brushes.clone()), "a first start: the library as it ships");
+        let set = full.brush_library().iter().position(|s| s.brushes.len() > 2).unwrap() as u32;
+        assert!(full.select_brush(set, 2));
+        let chosen = full.current_brush();
+        assert!(full.keep_brush_choices(brushes.clone()));
+
+        let phone = crate::CanvasSession::new(64, 64);
+        phone.open_brushes(brushes.clone());
+        let carried = phone.current_brush();
+        assert_eq!((carried.set, carried.index, carried.name.clone()), (chosen.set, chosen.index, chosen.name.clone()));
+
+        // and back, another brush chosen on the phone's interface
+        assert!(phone.select_brush(set, 1));
+        let chosen = phone.current_brush();
+        assert!(phone.keep_brushes(brushes.clone()));
+        let full = crate::CanvasSession::new(64, 64);
+        assert!(full.open_brushes(brushes));
+        let carried = full.current_brush();
+        assert_eq!((carried.set, carried.index, carried.name), (chosen.set, chosen.index, chosen.name));
+    }
 }
