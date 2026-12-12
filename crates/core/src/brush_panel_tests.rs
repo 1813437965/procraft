@@ -775,12 +775,21 @@ const PAD_BANDS: [f32; 5] = [0.10, 0.28, 0.46, 0.64, 0.82];
 /// strokes as far as the frames had laid them).
 const PAD_SHOWN_LEAST: f64 = 0.5;
 
-/// How many frames more than a stroke begun on the pad at rest a stroke begun while the pad is
-/// drawn again may take to show its first ink. Drawn again in place on a tablet, it waited for all
-/// that was queued before it. On its second picture the redraw still shares the GPU: on the PC the
-/// first ink came after 10 frames against 6-8 at rest, while the redraw took 80 or more, so this
-/// still fails a stroke left to wait for the redraw.
-const PAD_INK_FRAMES: u64 = 5;
+/// How much later than a stroke begun on the pad at rest a stroke begun while the pad is drawn
+/// again may show its first ink: this many frames of the pad's screen ([`PAD_FRAME`] each), by the
+/// clock. Drawn again in place on a tablet, it waited for all that was queued before it. On its
+/// second picture the redraw still shares the GPU: on the PC (OpenGL) the first ink came 11 to
+/// 56 ms later than at rest (50 to 101 ms), while the redraw took 3.7 to 4.8 s, so this still fails
+/// a stroke left to wait for the redraw (329 ms against 49 at rest with each of the pad's frames
+/// held 40 ms while it was drawn again). Not counted in the frames the pad's loop drew meanwhile,
+/// as it was: no screen paces them here, so they come back to back while the canvas has work to
+/// lay (2 ms apart at times) and a screen's frame apart otherwise, 5 to 9 of them in the same 82 to
+/// 118 ms from run to run against 2 to 4 at rest, and the count failed a pad that drew more of
+/// them in the same time.
+const PAD_INK_FRAMES: u32 = 5;
+
+/// A frame of the pad's screen, at the 60 Hz the test below gives it.
+const PAD_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// How fast the pad's GPU is first taken to lay work (work a millisecond, as the canvas counts
 /// it), and how many frames the pad drawn again is then made to take: the rate is set from how
@@ -915,8 +924,9 @@ impl PadSeen {
 /// as the app's. A setting changed, the pad drawn again as the app asks: no frame shows any of
 /// its strokes with less than [`PAD_SHOWN_LEAST`] of the ink it showed before (the pad showed
 /// empty, then its strokes as far as each frame had laid them, for as long as that took). And a
-/// stroke begun while it is drawn again shows its first ink within [`PAD_INK_FRAMES`] frames of
-/// what one begun on the pad at rest takes (it waited for all the strokes queued before it), no
+/// stroke begun while it is drawn again shows its first ink no later than [`PAD_INK_FRAMES`] of
+/// the screen's frames after one begun on the pad at rest does (it waited for all the strokes
+/// queued before it), no
 /// call of it waits past [`PAD_WAIT_MOST`], every point of it is kept, and it shows once the pad
 /// is drawn again. The pad then shows what its strokes drawn again in place make, to the pixel
 /// but for a few. All of it is first seen to go wrong with the pad drawn again in place, as it
@@ -1058,9 +1068,10 @@ fn a_studio_setting_changed_never_shows_the_pad_half_drawn_and_a_stroke_begun_th
         now.least * 100.0
     );
     assert!(
-        now.ink_frames <= idle_frames + PAD_INK_FRAMES,
-        "the stroke's first ink took {} frames ({idle_frames} on the pad at rest)",
-        now.ink_frames
+        now.ink_after <= idle_after + PAD_FRAME * PAD_INK_FRAMES,
+        "the stroke's first ink took {:.0} ms ({:.0} ms on the pad at rest)",
+        ms(now.ink_after),
+        ms(idle_after)
     );
     assert!(now.tried <= PAD_WAIT_MOST, "a stroke on the pad waited {:?}", now.tried);
     assert_eq!(now.kept, Some((5, 121)), "every stroke and every point of the last kept");
