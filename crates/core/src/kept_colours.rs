@@ -79,6 +79,23 @@ impl KeptColours {
         Arc::new(KeptColours::with(Some(file), kept))
     }
 
+    /// The colours kept at `path` as one store for the whole run: every interface of the app that
+    /// asks for that path gets the same colours, so a colour chosen in one is the other's at once,
+    /// with no write to wait for between them. The first ask opens them as [`KeptColours::open`]
+    /// does; they stay open for the rest of the run.
+    #[uniffi::constructor]
+    pub fn shared(path: String) -> Arc<KeptColours> {
+        static OPEN: Mutex<Vec<(PathBuf, Arc<KeptColours>)>> = Mutex::new(Vec::new());
+        let file = PathBuf::from(&path);
+        let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, kept)) = open.iter().find(|(at, _)| *at == file) {
+            return kept.clone();
+        }
+        let kept = KeptColours::open(path);
+        open.push((file, kept.clone()));
+        kept
+    }
+
     /// The brush colour: hue, saturation, brightness.
     pub fn brush(&self) -> Vec<f32> {
         self.state().brush.to_vec()
@@ -514,5 +531,42 @@ mod tests {
         assert_eq!(memory.second(), vec![0.6, 0.6, 0.6]);
         assert!(memory.wait_written(Duration::ZERO));
         assert_eq!(memory.shared.writes.load(Ordering::Relaxed), 0);
+    }
+
+    /// The app's two interfaces (the full one and the phone's) each ask for the colours at one
+    /// path: they get one store, so the colour chosen in one is the other's at once, before any
+    /// write, however soon the switch comes; a colour still changing isn't lost to a write still
+    /// waiting out its gap. Another path is a store of its own, and the file still keeps the latest
+    /// for the next start.
+    #[test]
+    fn both_interfaces_read_one_store_of_colours() {
+        let dir = dir("shared");
+        let full = KeptColours::shared(path(&dir));
+        let (orange, grey, teal) = (vec![0.07, 0.9, 0.95], vec![0.3, 0.0, 0.5], vec![0.0, 0.5, 0.5]);
+        full.keep(orange.clone(), grey.clone());
+        full.keep_second(teal.clone());
+        // a second change at once: the writer waits out its gap, the file a colour behind
+        let violet = vec![0.8, 0.7, 0.6];
+        full.keep(violet.clone(), grey.clone());
+        let phone = KeptColours::shared(path(&dir));
+        assert!(Arc::ptr_eq(&full, &phone), "one store for one path");
+        assert_eq!(phone.brush(), violet, "the colour chosen last, not the one written last");
+        assert_eq!(phone.mask(), grey);
+        assert_eq!(phone.second(), teal);
+        // and back: what the phone's interface chose is the full one's
+        phone.keep(orange.clone(), grey.clone());
+        assert_eq!(full.brush(), orange);
+
+        let elsewhere = dir.join("other");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let other = KeptColours::shared(path(&elsewhere));
+        assert!(!Arc::ptr_eq(&full, &other), "another path, another store");
+        assert_eq!(other.brush(), FIRST_BRUSH_COLOUR.to_vec());
+
+        assert!(full.wait_written(Duration::from_secs(10)), "written");
+        let next_start = KeptColours::open(path(&dir));
+        assert_eq!(next_start.brush(), orange, "the file keeps the latest");
+        assert_eq!(next_start.second(), teal);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
