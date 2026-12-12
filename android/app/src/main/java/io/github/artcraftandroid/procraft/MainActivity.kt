@@ -64,6 +64,14 @@ class MainActivity : ComponentActivity() {
         runCatching { pluginFolderPicker.launch(null) }.onFailure { AppLog.e("ProCraft", "opening the folder picker for a plugin", it) }.isSuccess
     }
 
+    // a file a plugin asked for (files.pick): the system's document picker for the types it takes, its answer back to the model
+    private val pluginFilePicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        vm.pluginFiles.picked(uri)
+    }
+    private val pluginFileOpener: (Array<String>) -> Boolean = { types ->
+        runCatching { pluginFilePicker.launch(types) }.onFailure { AppLog.e("ProCraft", "opening the file picker for a plugin", it) }.isSuccess
+    }
+
     // Project canvas: the presentation on a second display, and the displays coming and going
     private var projection: ProjectionPresentation? = null
     private val displays by lazy { getSystemService(DisplayManager::class.java) }
@@ -96,6 +104,7 @@ class MainActivity : ComponentActivity() {
         vm.hideSystemBars = barsHider
         vm.pickBrushFile = brushPickerOpener
         vm.openPluginFolderPicker = pluginFolderOpener
+        vm.pluginFiles.opener = pluginFileOpener
         // made here, not inside the flow's read-only snapshot, where its setup can't write state
         val model = vm
         // laid out left to right in every language, as the original is: a right-to-left one
@@ -341,6 +350,7 @@ class MainActivity : ComponentActivity() {
         if (vm.hideSystemBars === barsHider) vm.hideSystemBars = null
         if (vm.pickBrushFile === brushPickerOpener) vm.pickBrushFile = null
         if (vm.openPluginFolderPicker === pluginFolderOpener) vm.openPluginFolderPicker = null
+        if (vm.pluginFiles.opener === pluginFileOpener) vm.pluginFiles.opener = null
         super.onDestroy()
     }
 

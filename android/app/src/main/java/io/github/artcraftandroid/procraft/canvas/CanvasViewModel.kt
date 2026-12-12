@@ -771,9 +771,18 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     var pluginList by mutableStateOf(plugins.plugins())
         private set
 
+    /** Version 2 plugins' asks for a file (files.pick): the system's file picker (MainActivity sets its opener), one at a time, every ask answered once. */
+    val pluginFiles = PluginFilePicks<android.net.Uri> { plugin, request, uri -> answerPluginFile(plugin, request, uri) }
+
     init {
         // version 2 plugins run on threads of their own: woken here to read what they changed
-        plugins.usePlatform(AndroidPluginPlatform(wakeUp = { viewModelScope.launch { afterPlugins() } }, askFolder = ::askPluginFolder))
+        plugins.usePlatform(
+            AndroidPluginPlatform(
+                wakeUp = { viewModelScope.launch { afterPlugins() } },
+                askFolder = ::askPluginFolder,
+                askFile = ::askPluginFile,
+            ),
+        )
     }
 
     /** Opens the system's folder picker for a plugin's ask (MainActivity's), true if it opened; null while there is no activity. */
@@ -812,6 +821,26 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             pluginsChanged()
+        }
+    }
+
+    /** A version 2 plugin asked for a file (files.pick), from its thread: the system's file picker shown on the main thread ([pluginFiles]); what is picked, or nothing, always comes back to the plugin. */
+    private fun askPluginFile(plugin: String, request: ULong, accept: List<String>): Boolean {
+        viewModelScope.launch { pluginFiles.ask(plugin, request, accept) }
+        return true
+    }
+
+    /** The file picked at [uri] for plugin [plugin]'s request [request] (null: cancelled), read whole up to [PluginFilePicks.MOST_BYTES] and handed to the plugin (copied into its folder's picked/); a file that can't be read, or a larger one, comes back as none. */
+    private fun answerPluginFile(plugin: String, request: ULong, uri: android.net.Uri?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = uri?.let { picked ->
+                runCatching { getApplication<Application>().contentResolver.openInputStream(picked)?.use { PluginFilePicks.readUpTo(it) } }
+                    .onFailure { AppLog.e(TAG, "reading a file picked for a plugin", it) }
+                    .getOrNull()
+            }
+            if (uri != null && bytes == null) AppLog.w(TAG, "a file picked for a plugin wasn't handed to it: unreadable or over ${PluginFilePicks.MOST_BYTES shr 20} MB")
+            val name = if (uri != null && bytes != null) PluginFilePicks.shownName(fileName(uri)) else ""
+            runCatching { plugins.filePicked(plugin, request, name, bytes) }.onFailure { AppLog.e(TAG, "handing a picked file to a plugin", it) }
         }
     }
 
