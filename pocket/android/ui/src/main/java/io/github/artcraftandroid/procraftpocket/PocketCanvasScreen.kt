@@ -87,7 +87,7 @@ fun PocketCanvas(vm: PocketViewModel) {
                         v.onPick = { x, y -> vm.pickAt(x, y) }
                         v.onPickEnd = { taken -> if (taken) vm.finishPick() else vm.cancelPick() }
                         v.onTouched = { vm.followTouch() }
-                        v.onCursor = { x, y, r -> vm.showCursor(x, y, r) }
+                        v.onCursor = { x, y, r -> vm.showCursor(x, y, r, v.resources.displayMetrics.density) }
                         v.quickMenuOn = { vm.quickMenu }
                         v.onDoubleTap = { vm.openQuickMenu() }
                         v.onViewMoved = { vm.refreshView() }
@@ -108,7 +108,6 @@ fun PocketCanvas(vm: PocketViewModel) {
             )
         }
         ProjectCanvas(vm.projectCanvas, session)
-        vm.cursor?.let { BrushCursorRing(it, vm.cursorShape) }
         if (vm.quick.open) QuickMenuLayer(vm)
         GuideOverlay(vm)
         TransformOverlay(vm)

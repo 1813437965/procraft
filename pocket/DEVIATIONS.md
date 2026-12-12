@@ -61,11 +61,6 @@ differs on purpose, in plain words.
 - **Share library shows the Exporting card.** While the library's file is written (the whole
   library: about a minute on a phone), with Cancel, as the tablet app does. Rename library types
   the new name in the title's place. Deleting a brush asks in Pocket's own words.
-- **Brush cursor stays black over dark paint.** The phone's 1-pt outline takes about 1 - (the paint
-  under it)² of each channel, so it turns white over black. Pocket's outline is drawn by the
-  interface over the canvas's own surface, which it can't read, so it stays near-black. Doing it
-  the phone's way needs a new pass in the renderer (the brush's outline sent to it every frame and
-  drawn over the picture with that blend), which is left for later.
 - **Recolor does nothing yet.** A QuickMenu button can be set to any of the phone's 56 actions and
   each does its work, but Recolor: the phone's Recolor bar hasn't been measured. On a dark
   interface a menu's name typed in place is white (the phone's dark typing wasn't read).

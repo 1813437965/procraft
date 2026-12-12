@@ -294,15 +294,32 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     fun changeBrushCursor(on: Boolean) {
         brushCursor = on
         prefs.brushCursor = on
-        if (!on) cursor = null
+        if (!on && cursor != null) {
+            cursor = null
+            sendCursor(1f)
+        }
     }
 
-    /** A finger at window pixel (x, y) painting a stamp [radius] across on the screen (none: not painting, or gone). */
-    fun showCursor(x: Float, y: Float, radius: Float?) {
+    /**
+     * A finger at window pixel (x, y) painting a stamp [radius] across on the screen (none: not
+     * painting, or gone), on a screen of [density] pixels a dp.
+     */
+    fun showCursor(x: Float, y: Float, radius: Float?, density: Float = 1f) {
         val now = brushCursorAt(brushCursor, x, y, radius)
         // the brush's own outline, traced once as a stroke begins (the brush can't change mid-stroke)
         if (now != null && cursor == null) cursorShape = runCatching { session?.brushOutline() }.getOrNull().orEmpty()
-        if (now != cursor) cursor = now
+        if (now == cursor) return
+        cursor = now
+        sendCursor(density)
+    }
+
+    /**
+     * The cursor as it now is, drawn by the canvas's own frames (the interface can't read the
+     * canvas's surface): its line takes 1 - v² of the paint under it, so it shows over any paint.
+     */
+    private fun sendCursor(density: Float) {
+        val outline = brushCursorOutline(cursor, cursorShape)
+        runCatching { session?.setCursorOutline(outline, BrushCursorLine.Width.value * density) }
     }
 
     /** QuickMenu (Actions › Prefs): a finger's double tap on the canvas opens it. */

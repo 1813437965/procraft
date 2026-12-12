@@ -178,9 +178,8 @@ class PocketMeasured31Test {
     }
 
     @Test
-    fun theBrushCursorIsTheBrushsOwnOutlineInAThinBlackLine() {
+    fun theBrushCursorIsTheBrushsOwnOutlineInAThinLineDrawnByTheCanvas() {
         assertEquals(1f, BrushCursorLine.Width.value, 0f)
-        assertEquals(argb(0xFF01060B), BrushCursorLine.Ink.toArgb())
         // a loop in brush diameters about the middle: 52 x 39 for a 52 diameter, as Night Heron at 51%
         val at = BrushCursorAt(100f, 200f, 26f)
         val loop = listOf(-0.5f, -0.375f, 0.5f, -0.375f, 0.5f, 0.375f, -0.5f, 0.375f)
@@ -189,9 +188,18 @@ class PocketMeasured31Test {
         // the round tip (no outline traced): a circle of the stamp's radius
         val circle = brushCursorLoops(at, emptyList()).single()
         assertTrue(circle.all { kotlin.math.abs(kotlin.math.hypot(it.x - 100f, it.y - 200f) - 26f) < 0.01f })
+        // sent to the shared core as x, y pairs (window pixels), which draws it over the canvas with
+        // each pixel 1 - v² of the paint under it (white over black); nothing sent while none shows
+        assertEquals(listOf(listOf(74f, 180.5f, 126f, 180.5f, 126f, 219.5f, 74f, 219.5f)), brushCursorOutline(at, listOf(loop)))
+        assertEquals(emptyList<List<Float>>(), brushCursorOutline(null, listOf(loop)))
         // traced once as a stroke begins, gone on lift
         val vm = File("$dir/PocketViewModel.kt").readText()
         assertTrue(vm.contains("if (now != null && cursor == null) cursorShape = runCatching { session?.brushOutline() }.getOrNull().orEmpty()"))
+        assertTrue(vm.contains("session?.setCursorOutline(outline, BrushCursorLine.Width.value * density)"))
+        // no longer drawn by the interface over the canvas's surface (which it can't read)
+        val screen = File("$dir/PocketCanvasScreen.kt").readText()
+        assertFalse(screen.contains("BrushCursorRing"))
+        assertTrue(screen.contains("vm.showCursor(x, y, r, v.resources.displayMetrics.density)"))
     }
 
     @Test
