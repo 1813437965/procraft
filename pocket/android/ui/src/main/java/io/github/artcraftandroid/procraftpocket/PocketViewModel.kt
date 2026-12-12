@@ -14,7 +14,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.artcraftandroid.procraft.canvas.PENDING_BRUSH_FOLDER
+import io.github.artcraftandroid.procraft.canvas.dropUnreadPendingBrushFiles
+import io.github.artcraftandroid.procraft.canvas.keepPendingBrushFile
 import io.github.artcraftandroid.procraft.canvas.keptOfSecond
+import io.github.artcraftandroid.procraft.canvas.putBackPendingBrushFile
+import io.github.artcraftandroid.procraft.canvas.takePendingBrushFile
 import io.github.artcraftandroid.procraft.canvas.secondRgbOf
 import io.github.artcraftandroid.procraft.core.Interpolation
 import io.github.artcraftandroid.procraft.core.GuideSettings
@@ -1576,35 +1581,135 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Import: files (our packages, the other app's, layered PSDs, pictures) made new artworks at the
-     * gallery's start; [said] hears how many couldn't be.
+     * Import, and files opened with the app: each brought in as what it is. Artworks (our packages,
+     * the other app's, layered PSDs, pictures) are made new artworks at the gallery's start; a
+     * palette joins the palettes; brushes wait in the app's folder for them (both interfaces') and
+     * join the library as a canvas opens, at once if one is open; a plugin is told to be added in
+     * the full interface (this one has no plugins yet). [said] hears how many couldn't be.
      */
     fun importFiles(uris: List<android.net.Uri>, said: (Int) -> Unit) {
         val context: Application = getApplication()
         viewModelScope.launch {
-            val failed = withContext(Dispatchers.IO) {
-                uris.count { uri ->
-                    val name = providedName(context, uri)
-                    val dir = newFolder()
-                    val title = name?.substringBeforeLast('.')?.trim()?.ifBlank { null } ?: "Untitled Artwork"
-                    val ok = when (importKind(name, context.contentResolver.getType(uri), readHead(context, uri))) {
-                        ImportKind.Psd -> copyIn(context, uri)?.let { f -> try { importPsdFile(f, dir, title) } finally { f.delete() } } ?: false
-                        ImportKind.Picture -> readPicture(context, uri)?.let { image ->
-                            runCatching {
-                                CanvasSession.fromImage(image, title).use {
-                                    it.prepareOffscreen()
-                                    it.save(dir)
-                                }
-                            }.isSuccess
-                        } ?: false
-                        ImportKind.Package -> copyIn(context, uri)?.let { f -> try { importPackage(f, dir) } finally { f.delete() } } ?: false
+            val came = withContext(Dispatchers.IO) { uris.map { uri -> uri to bringIn(context, uri) } }
+            items = withContext(Dispatchers.IO) { listed() }
+            for ((uri, kind) in came) if (kind == FileKind.Palette) palettes.importFile(uri)
+            if (came.any { it.second == FileKind.Plugin }) tell(PLUGIN_ELSEWHERE)
+            if (came.any { it.second == FileKind.Brushes }) {
+                if (session != null) addPendingBrushes() else tell("Brushes will be added to the library when a canvas opens.")
+            }
+            val failed = came.count { it.second == null }
+            if (failed > 0) said(failed)
+        }
+    }
+
+    /**
+     * The file at [uri] brought in as what it is (see [importFiles]), off the main thread: what it
+     * was taken as, a palette to read yet; none if it couldn't be.
+     */
+    private fun bringIn(context: Application, uri: android.net.Uri): FileKind? {
+        val name = providedName(context, uri)
+        val head = readHead(context, uri)
+        when (val kind = fileKind(name, head)) {
+            FileKind.Plugin, FileKind.Palette -> return kind
+            FileKind.Brushes -> return copyIn(context, uri)?.let { f -> keepBrushFile(f, name) }
+            FileKind.Artwork -> {}
+        }
+        // a zip is told by what it holds: brushes or swatches named otherwise, else an artwork
+        val zip = if (isZip(head)) copyIn(context, uri) ?: return null else null
+        try {
+            when (zip?.let { f -> runCatching { io.github.artcraftandroid.procraft.core.zipFileKind(f.path) }.getOrNull() }) {
+                io.github.artcraftandroid.procraft.core.ZipKind.Brushes -> return zip?.let { f -> keepBrushFile(f, name) }
+                io.github.artcraftandroid.procraft.core.ZipKind.Swatches -> return FileKind.Palette
+                else -> {}
+            }
+            val dir = newFolder()
+            val title = name?.substringBeforeLast('.')?.trim()?.ifBlank { null } ?: "Untitled Artwork"
+            val ok = when (importKind(name, context.contentResolver.getType(uri), head)) {
+                ImportKind.Psd -> copyIn(context, uri)?.let { f -> try { importPsdFile(f, dir, title) } finally { f.delete() } } ?: false
+                ImportKind.Picture -> readPicture(context, uri)?.let { image ->
+                    runCatching {
+                        CanvasSession.fromImage(image, title).use {
+                            it.prepareOffscreen()
+                            it.save(dir)
+                        }
+                    }.isSuccess
+                } ?: false
+                ImportKind.Package -> (zip ?: copyIn(context, uri))?.let { f -> try { importPackage(f, dir) } finally { if (f !== zip) f.delete() } } ?: false
+            }
+            if (!ok) runCatching { store.delete(dir) }
+            return if (ok) FileKind.Artwork else null
+        } finally {
+            zip?.delete()
+        }
+    }
+
+    /** The copy [f] of a brush file called [name] put to wait for a canvas: brushes, or none if it couldn't be (the copy let go). */
+    private fun keepBrushFile(f: File, name: String?): FileKind? {
+        val kept = runCatching { keepPendingBrushFile(pendingBrushDir, f, name ?: "Imported.brush") }.getOrDefault(false)
+        if (f.exists()) f.delete()
+        return if (kept) FileKind.Brushes else null
+    }
+
+    /** Where brush files wait for a canvas to open: the app's folder for them, both interfaces'. */
+    private val pendingBrushDir get() = File(getApplication<Application>().filesDir, PENDING_BRUSH_FOLDER)
+
+    /** The reading of the brush files waiting for a canvas, while it goes on. */
+    private var pendingBrushesReading: Job? = null
+
+    /**
+     * Brush files waiting for a canvas (brought in while none was open, here or in the full
+     * interface) join the open canvas's library, each once read, off the main thread; the library
+     * then kept. A file stays for the next canvas if this one closes first; one that closed the
+     * app as it was read is let go, not read again at every canvas opened.
+     */
+    private fun addPendingBrushes() {
+        if (pendingBrushesReading?.isActive == true) return
+        pendingBrushesReading = viewModelScope.launch {
+            val dir = pendingBrushDir
+            var unread = withContext(Dispatchers.IO) { dropUnreadPendingBrushFiles(dir) } > 0
+            var added: CanvasSession? = null
+            while (true) {
+                val s = session ?: break
+                val (f, name) = withContext(Dispatchers.IO) { takePendingBrushFile(dir) } ?: break
+                var done = false
+                try {
+                    // named after the set (for another app's file); a big set read a brush at a time
+                    val read = withContext(Dispatchers.Default) {
+                        runCatching { io.github.artcraftandroid.procraft.core.readBrushesFile(f.path, name.substringAfter('-'), null) }
+                            .onFailure { Log.e(TAG, "reading a brush file", it) }.getOrNull()
                     }
-                    if (!ok) runCatching { store.delete(dir) }
-                    !ok
+                    if (session !== s) {
+                        read?.destroy()
+                        break
+                    }
+                    if (read != null) {
+                        val joined = withContext(Dispatchers.IO) { runCatching { s.addBrushesRead(read, 0u) != null }.getOrDefault(false) }
+                        read.destroy()
+                        if (joined) added = s else unread = true
+                    } else {
+                        unread = true
+                    }
+                    done = true
+                    withContext(Dispatchers.IO) { f.delete() }
+                } finally {
+                    // the canvas closed first: the file waits for the next
+                    if (!done) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { putBackPendingBrushFile(f, name) }
                 }
             }
-            items = withContext(Dispatchers.IO) { listed() }
-            if (failed > 0) said(failed)
+            added?.let { s ->
+                withContext(Dispatchers.IO) { runCatching { s.keepBrushes(brushesDir) }.onFailure { Log.e(TAG, "keeping the brushes", it) } }
+                if (session === s) changed()
+            }
+            if (unread) tell("A brush file couldn't be read.") else if (added != null) tell("Brushes added to the library.")
+        }
+    }
+
+    /** Opens the artwork changed last (the home screen's Recent artwork); nothing if there is none or one is open. */
+    fun openMostRecent() {
+        if (busy || session != null) return
+        viewModelScope.launch {
+            val dir = withContext(Dispatchers.IO) { runCatching { store.mostRecent()?.dir }.getOrNull() } ?: return@launch
+            openFolder(dir)
         }
     }
 
@@ -1707,6 +1812,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             made.first.useColourHistory(colourHistory)
             giveKeptColours(made.first)
             session = made.first
+            // brush files brought in while no canvas was open, in either interface
+            addPendingBrushes()
             guide = made.first.guide()
             reference.open(made.first)
             timeLapse.open(made.first, made.second)

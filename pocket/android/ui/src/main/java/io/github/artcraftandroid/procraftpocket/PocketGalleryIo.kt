@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.procraft.canvas.OTHER_BRUSH_FILE_EXTENSIONS
+import io.github.artcraftandroid.procraft.canvas.PLUGIN_FILE_ENDINGS
 import io.github.artcraftandroid.procraft.core.CanvasSession
 import io.github.artcraftandroid.procraft.core.PsdOutcome
 import io.github.artcraftandroid.procraft.core.ThumbnailImage
@@ -79,6 +81,36 @@ fun importKind(name: String?, mime: String?, head: ByteArray?): ImportKind = whe
 }
 
 private val PSD_EXTENSIONS = setOf("psd", "psb")
+
+/** What a file opened with the app (or picked in the gallery's Import) is brought in as. */
+enum class FileKind { Artwork, Brushes, Palette, Plugin }
+
+/**
+ * What the file called [name] ([head] its first bytes) is brought in as: a plugin or another app's
+ * brushes by its ending, a palette by its ending or an Adobe swatch file's first bytes, a brush or
+ * set of ours by its ending; anything else as an artwork (a zip of brushes or swatches named
+ * otherwise is told by what it holds, once copied).
+ */
+fun fileKind(name: String?, head: ByteArray?): FileKind {
+    val lower = name?.lowercase().orEmpty()
+    val ending = lower.substringAfterLast('.', "")
+    return when {
+        PLUGIN_FILE_ENDINGS.any { lower.endsWith(it) } -> FileKind.Plugin
+        head != null && head.size >= 4 && String(head, 0, 4, Charsets.ISO_8859_1) == "ASEF" -> FileKind.Palette
+        ending in PALETTE_EXTENSIONS -> FileKind.Palette
+        ending in BRUSH_EXTENSIONS || ending in OTHER_BRUSH_FILE_EXTENSIONS -> FileKind.Brushes
+        else -> FileKind.Artwork
+    }
+}
+
+/** Told for a plugin's file opened while this interface shows: it has no plugins of its own yet. */
+const val PLUGIN_ELSEWHERE = "Plugins are added in the Full interface (Actions, Prefs, Interface)."
+
+/** Whether a file's first bytes [head] are a zip's. */
+fun isZip(head: ByteArray?): Boolean = head != null && head.size >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
+
+private val PALETTE_EXTENSIONS = setOf("swatches", "aco", "ase")
+private val BRUSH_EXTENSIONS = setOf("brush", "brushset")
 
 /** The first [count] bytes of the file at [uri]; null if it can't be read. */
 fun readHead(context: Context, uri: Uri, count: Int = 4): ByteArray? = runCatching {

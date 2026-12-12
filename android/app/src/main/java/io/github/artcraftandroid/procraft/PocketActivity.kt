@@ -37,12 +37,20 @@ class PocketActivity : ComponentActivity() {
         takeIn(intent)
     }
 
-    /** What the interface was started with: an artwork the full one had open, or a file opened with the app or shared to it. */
+    /**
+     * What the interface was started with: an artwork the full one had open, the home screen's
+     * Recent artwork, or a file opened with the app or shared to it.
+     */
     private fun takeIn(intent: Intent?) {
         intent ?: return
         intent.getStringExtra(InterfaceSwitch.OPEN_ARTWORK)?.let { dir ->
             intent.removeExtra(InterfaceSwitch.OPEN_ARTWORK)
             vm.openFolder(dir)
+            return
+        }
+        if (intent.action == io.github.artcraftandroid.procraft.gallery.RecentArtworkWidget.OPEN_RECENT) {
+            intent.action = null
+            vm.openMostRecent()
             return
         }
         val uri = when (intent.action) {
@@ -51,7 +59,8 @@ class PocketActivity : ComponentActivity() {
             else -> null
         } ?: return
         intent.action = null
-        // made a new artwork in the gallery, as Pocket's own Import does
-        vm.importFiles(listOf(uri)) { failed -> if (failed > 0) AppLog.w("ProCraft", "a file opened with the app couldn't be brought into Pocket's gallery") }
+        // brought in as Pocket's own Import does: an artwork to the gallery, brushes to the library,
+        // a palette to the palettes
+        vm.importFiles(listOf(uri)) { failed -> if (failed > 0) vm.tell("A file couldn't be imported.") }
     }
 }
