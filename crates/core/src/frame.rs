@@ -196,6 +196,8 @@ impl State {
             canvas.set_dim_others(self.plugin_dim);
             // and the picture round it, likewise
             crate::surround::put_on(canvas, gpu, self.surround_picture.as_deref());
+            // the brush cursor's outline as last told (sent again only when it changed)
+            canvas.set_cursor_outline(gpu, &self.cursor_outline.0, self.cursor_outline.1);
             let s = self.display_scale;
             // the bands over what is not selected drift, so they keep drawing
             let look = canvas_selection.filter(|_| canvas.has_selection() && banded);

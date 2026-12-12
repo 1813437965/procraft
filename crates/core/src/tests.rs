@@ -14603,6 +14603,80 @@ fn frosted_panels_come_six_numbers_each() {
     assert!(s.shared.lock().backdrop_windows.is_empty());
 }
 
+/// The brush cursor's outline an interface tells as a finger moves: kept as loops of points
+/// (a pair cut short and a loop with a value not finite left out), drawn by the window's frames
+/// with each pixel 1 - v² of what the frame shows there, and gone again without a trace.
+#[test]
+fn the_brush_cursor_s_outline_is_drawn_by_the_window_s_frames() {
+    use procraft_gpu::wgpu;
+    let side = 64;
+    let Some(s) = session(side, side) else { return };
+    s.set_cursor_outline(
+        vec![vec![8.0, 8.0, 56.0, 8.0, 56.0, 56.0, 8.0, 56.0, 3.0], vec![1.0, f32::NAN, 3.0, 4.0]],
+        2.0,
+    );
+    let square = vec![vec![[8.0, 8.0], [56.0, 8.0], [56.0, 56.0], [8.0, 56.0]]];
+    assert_eq!(s.shared.lock().cursor_outline, (square, 2.0));
+    s.set_cursor_outline(Vec::new(), 2.0);
+    assert!(s.shared.lock().cursor_outline.0.is_empty());
+    // a frame of the canvas (white) filling the window, with a dark band across it
+    let gpu = s.shared.lock().gpu.clone().unwrap();
+    {
+        let mut st = s.shared.lock();
+        st.view = Some(View::fit((side, side), (side, side)));
+        let layer = st.doc.current();
+        let mut rgba = vec![255u8; (side * side * 4) as usize];
+        for px in rgba.chunks_mut(4).skip((side * 40) as usize).take((side * 8) as usize) {
+            px.copy_from_slice(&[26, 26, 26, 255]);
+        }
+        st.canvas.as_mut().unwrap().upload_layer(&gpu, layer, &rgba).unwrap();
+    }
+    let window = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("window"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = window.create_view(&Default::default());
+    let started = std::time::Instant::now();
+    let frame = || {
+        s.draw(&view, wgpu::TextureFormat::Rgba8Unorm, (side, side), procraft_engine::profile::Profile::Srgb, started);
+        assert_eq!(gpu.errors(), 0, "GPU errors");
+        procraft_gpu::read_texture(&gpu, &window, side, side).unwrap()
+    };
+    let at = |px: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * side + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    };
+    // (once its caches are made and the artwork shows)
+    for _ in 0..3 {
+        frame();
+    }
+    let before = frame();
+    // down the middle, 2 pixels wide: over the white and over the dark band
+    s.set_cursor_outline(vec![vec![32.0, 0.0, 32.0, 64.0]], 2.0);
+    let with = frame();
+    for y in [10, 44] {
+        for x in [31, 32] {
+            let (got, under) = (at(&with, x, y), at(&before, x, y));
+            for k in 0..3 {
+                let v = f32::from(under[k]) / 255.0;
+                let want = ((1.0 - v * v) * 255.0).round() as u8;
+                assert!(got[k].abs_diff(want) <= 2, "at ({x}, {y}): {got:?} over {under:?}");
+            }
+        }
+        assert_eq!(at(&with, 29, y), at(&before, 29, y), "beside the line");
+    }
+    assert!(at(&with, 32, 44)[0] >= 250, "white over the dark band: {:?}", at(&with, 32, 44));
+    // taken away as the finger lifts: the frame as it was
+    s.set_cursor_outline(Vec::new(), 0.0);
+    assert!(frame() == before, "the frame after the outline went differs from the one before it");
+}
+
 #[test]
 fn sets_kept_under_the_old_icon_numbering_get_their_icons_back() {
     let Some(s) = session(100, 100) else { return };

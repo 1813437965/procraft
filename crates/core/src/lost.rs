@@ -279,6 +279,7 @@ fn carry_over(st: &mut State, old: &mut State) {
     swap(&mut st.room_insets, &mut old.room_insets);
     swap(&mut st.backdrops, &mut old.backdrops);
     swap(&mut st.backdrop_windows, &mut old.backdrop_windows);
+    swap(&mut st.cursor_outline, &mut old.cursor_outline);
     swap(&mut st.screen_follow, &mut old.screen_follow);
     swap(&mut st.closed, &mut old.closed);
     // the time-lapse, its frames kept in order

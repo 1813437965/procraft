@@ -577,6 +577,17 @@ impl From<PointerKind> for Pointer {
 }
 
 /// Whether `s` lies on whole screen pixels.
+/// Closed loops of x, y pairs (window pixels, as [`CanvasSession::set_cursor_outline`] is told
+/// them) as points: a pair cut short at a loop's end left out, and loops of fewer than two points
+/// or with a value that isn't finite.
+fn cursor_loops(loops: &[Vec<f32>]) -> Vec<Vec<[f32; 2]>> {
+    loops
+        .iter()
+        .map(|l| l.as_chunks::<2>().0.to_vec())
+        .filter(|l| l.len() >= 2 && l.iter().flatten().all(|v| v.is_finite()))
+        .collect()
+}
+
 fn on_whole_pixels(s: &PenSample) -> bool {
     s.x.fract() == 0.0 && s.y.fract() == 0.0
 }
@@ -1081,6 +1092,10 @@ pub(crate) struct State {
     pub(crate) backdrops: Vec<[f32; 6]>,
     /// Where the glass over the canvas is thin (the side bar's slider tracks), the same way.
     pub(crate) backdrop_windows: Vec<[f32; 6]>,
+    /// The brush cursor's outline the frames draw over the canvas (see
+    /// [`CanvasSession::set_cursor_outline`]): closed loops of points and the line's width,
+    /// window pixels. No loops: none.
+    pub(crate) cursor_outline: (Vec<Vec<[f32; 2]>>, f32),
     /// How the gallery shows the artwork: turned this many quarter turns clockwise, as its canvas
     /// was left (kept with it).
     pub(crate) turns: u8,
@@ -2199,6 +2214,9 @@ pub(crate) struct Shared {
 struct Glass {
     regions: Vec<[f32; 6]>,
     windows: Vec<[f32; 6]>,
+    /// And the brush cursor's outline, as [`State::cursor_outline`] keeps it (told the same way,
+    /// without waiting on the canvas: see [`CanvasSession::set_cursor_outline`]).
+    outline: (Vec<Vec<[f32; 2]>>, f32),
 }
 
 /// What the interface reads of the canvas each frame while the view settles (where the view is,
@@ -2490,6 +2508,7 @@ impl Shared {
         let glass = self.glass.lock();
         st.backdrops.clone_from(&glass.regions);
         st.backdrop_windows.clone_from(&glass.windows);
+        st.cursor_outline.clone_from(&glass.outline);
     }
 
     /// Whether frosted panels were told that no frame has taken yet.
@@ -3449,6 +3468,7 @@ impl CanvasSession {
             room_insets: [0.0; 4],
             backdrops: Vec::new(),
             backdrop_windows: Vec::new(),
+            cursor_outline: (Vec::new(), 0.0),
             turns: 0,
             screen_follow: 0.0,
             turns_follow_view: true,
@@ -4583,6 +4603,34 @@ impl CanvasSession {
     /// pixels): the interface, with Fit Canvas Inside Interface on.
     pub fn set_fit_insets(&self, left: f32, top: f32, right: f32, bottom: f32) {
         self.shared.lock().fit_insets = [left, top, right, bottom];
+    }
+
+    /// The brush cursor's outline from now on, drawn over the canvas by the frames themselves so
+    /// that it shows over any paint: each of its pixels takes 1 - v² of the value v the screen
+    /// shows under it (each channel, sRGB-encoded, 0..1), white over black and near-black over
+    /// white. `loops`: closed loops of x, y pairs, window pixels; `width`: the line's width,
+    /// window pixels. No loops (or no width): none shows. Drawn on the window's own view only (not
+    /// a second display), and only by an interface that asks for it.
+    ///
+    /// Told as a finger moves, it never waits on the canvas: a frame takes it (as the frosted
+    /// panels are taken: see [`CanvasSession::set_glass`]).
+    pub fn set_cursor_outline(&self, loops: Vec<Vec<f32>>, width: f32) {
+        let outline = (cursor_loops(&loops), if width.is_finite() { width.max(0.0) } else { 0.0 });
+        {
+            let mut glass = self.shared.glass.lock();
+            if glass.outline == outline {
+                return;
+            }
+            glass.outline = outline;
+        }
+        self.shared.glass_new.store(true, std::sync::atomic::Ordering::Release);
+        match self.shared.try_lock() {
+            Some(mut st) => {
+                self.shared.take_glass(&mut st);
+                self.shared.frame(&mut st);
+            }
+            None => _ = self.shared.wake.notify_all(),
+        }
     }
 
     /// What the panels docked against the window's edges take from the drawing area from now on
