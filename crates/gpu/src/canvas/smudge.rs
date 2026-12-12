@@ -206,7 +206,8 @@ impl WetPipelines {
 /// frame held the canvas meanwhile; a heavy wet stroke's frames held it 78 ms, and the interface
 /// waited 58 ms for it. (Where it isn't drawn: a texture that can't be drawn into, or a GPU whose
 /// fragment shaders can't read storage buffers, which makes no pipeline.)
-pub(super) struct WindowBack {
+#[derive(Clone)]
+pub(crate) struct WindowBack {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
 }

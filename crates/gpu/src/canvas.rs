@@ -4059,7 +4059,7 @@ impl Abilities {
         Abilities {
             stroke_format: if floats { STROKE_FORMAT } else { LAYER_FORMAT },
             liquify_format: if floats { liquify_format(gpu) } else { None },
-            computes: gpu.computes() && gpu.windows() != Windows::Unsound,
+            computes: gpu.computes() && gpu.windows_found() != Some(Windows::Unsound),
             miscompiled_carry: gpu.carry_fault() == CarryFault::Miscompiled,
             rule_out: gpu.rule_out(),
         }
@@ -16885,13 +16885,32 @@ pub fn textures_bytes(textures: &[wgpu::Texture]) -> u64 {
 }
 
 impl Pipelines {
+    /// Goes without the compute passes, the fragment passes made in their place, as on a GPU
+    /// without them: where the device's smudge windows came out wrong (see `window_check.rs`),
+    /// found as these were made.
+    pub(crate) fn without_compute(&mut self, device: &wgpu::Device) {
+        if self.compute.take().is_some() && self.fragments.is_none() {
+            let kept = self.cache.as_ref();
+            self.fragments =
+                Some(fragments::FragmentPipelines::new(device, kept, &self.brush_layout, self.stroke_format));
+        }
+    }
+
     /// Whether the compute passes were made (see [`Gpu::computes`]): not where one failed.
     #[cfg(test)]
     pub(crate) fn computes(&self) -> bool {
         self.compute.is_some()
     }
 
-    pub(crate) fn new(device: &wgpu::Device, abilities: Abilities, cache: Option<wgpu::PipelineCache>) -> Pipelines {
+    /// The pipelines for `abilities`, made from what `cache` holds; `window_back` is the pipeline
+    /// drawing smudge windows back where the device's window check made it already (see
+    /// `window_check.rs`), else it is made here.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        abilities: Abilities,
+        cache: Option<wgpu::PipelineCache>,
+        window_back: Option<Option<smudge::WindowBack>>,
+    ) -> Pipelines {
         let kept = cache.as_ref();
         let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -17438,7 +17457,7 @@ impl Pipelines {
                 smudge_synthesize,
                 smudge_wet_plots,
                 wet_textures: smudge::WetPipelines::new(device, &brush_layout, &smudge_entries, kept),
-                window_back: smudge::WindowBack::new(device, kept),
+                window_back: window_back.unwrap_or_else(|| smudge::WindowBack::new(device, kept)),
             }
         });
         let compute = match compute_failed.and_then(|scope| pollster::block_on(scope.pop())) {
@@ -21137,7 +21156,9 @@ mod tests {
             let doc = procraft_engine::document::Document::new(8, 8);
             let on = |gpu: &Gpu| Canvas::new(gpu, &doc).unwrap();
             let (sound, unsound, copied) = (on(&full), on(&faulty), on(&back));
-            assert_eq!(full.windows_found(), Some(Windows::Sound));
+            // (a full GPU's check made by its first canvas on OpenGL alone)
+            assert_eq!(full.windows_found(), full.is_gl().then_some(Windows::Sound));
+            assert_eq!(full.windows(), Windows::Sound);
             assert_eq!(faulty.windows_found(), Some(Windows::Unsound));
             assert_eq!(back.windows_found(), Some(Windows::CopiedBack));
             assert!(sound.pipelines.compute.is_some() && sound.pipelines.fragments.is_none());

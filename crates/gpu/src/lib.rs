@@ -1136,8 +1136,21 @@ impl Gpu {
             let kept = self.kept.get_or_init(|| {
                 kept::folder().and_then(|(dir, build)| kept::Kept::open(&self.device, &self.adapter, &dir, &build))
             });
+            // the device's smudge window check, where one is made, begun: the GPU works through it as
+            // the pipelines are made, which take the pipeline it made for drawing windows back
+            let begun = self.begin_window_check();
+            let back = match &begun {
+                Some(begun) => begun.window_back(),
+                None => self.window_back_made(),
+            };
             let abilities = canvas::Abilities::of(self);
-            let pipelines = canvas::Pipelines::new(&self.device, abilities, kept.as_ref().map(|k| k.cache.clone()));
+            let mut pipelines =
+                canvas::Pipelines::new(&self.device, abilities, kept.as_ref().map(|k| k.cache.clone()), back);
+            if let Some(begun) = begun
+                && self.end_window_check(begun) == canvas::Windows::Unsound
+            {
+                pipelines.without_compute(&self.device);
+            }
             if let Some(kept) = kept {
                 kept.made();
             }

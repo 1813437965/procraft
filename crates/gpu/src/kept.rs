@@ -322,8 +322,12 @@ mod tests {
         let dir = folder("gpu");
         let file = dir.join(file_name(&name, BUILD));
         let first = Kept::open(&gpu.device, &gpu.adapter, &dir, BUILD).unwrap();
-        let _ =
-            crate::canvas::Pipelines::new(&gpu.device, crate::canvas::Abilities::of(&gpu), Some(first.cache.clone()));
+        let _ = crate::canvas::Pipelines::new(
+            &gpu.device,
+            crate::canvas::Abilities::of(&gpu),
+            Some(first.cache.clone()),
+            None,
+        );
         first.made();
         first.save();
         let (kept, _) = read(&file).expect("the pipelines kept");
@@ -331,8 +335,12 @@ mod tests {
         // a second start loads it, and leaves the mark until its pipelines are made
         let second = Kept::open(&gpu.device, &gpu.adapter, &dir, BUILD).unwrap();
         assert!(loading(&file).exists());
-        let _ =
-            crate::canvas::Pipelines::new(&gpu.device, crate::canvas::Abilities::of(&gpu), Some(second.cache.clone()));
+        let _ = crate::canvas::Pipelines::new(
+            &gpu.device,
+            crate::canvas::Abilities::of(&gpu),
+            Some(second.cache.clone()),
+            None,
+        );
         second.made();
         assert!(!loading(&file).exists());
         second.save();
@@ -351,8 +359,12 @@ mod tests {
         let updated = Kept::open(&gpu.device, &gpu.adapter, &dir, UPDATED).unwrap();
         assert_eq!(*updated.saved.lock().unwrap(), None, "nothing loaded from another build");
         assert!(!file.exists() && !dir.join(&name).exists(), "another build's kept pipelines go");
-        let _ =
-            crate::canvas::Pipelines::new(&gpu.device, crate::canvas::Abilities::of(&gpu), Some(updated.cache.clone()));
+        let _ = crate::canvas::Pipelines::new(
+            &gpu.device,
+            crate::canvas::Abilities::of(&gpu),
+            Some(updated.cache.clone()),
+            None,
+        );
         updated.made();
 
         // a device lost: what was kept goes, and a cache opened before isn't kept again
@@ -362,8 +374,12 @@ mod tests {
         updated.save();
         assert!(!after_update.exists(), "a cache opened before its device was lost isn't kept");
         let next = Kept::open(&gpu.device, &gpu.adapter, &dir, UPDATED).unwrap();
-        let _ =
-            crate::canvas::Pipelines::new(&gpu.device, crate::canvas::Abilities::of(&gpu), Some(next.cache.clone()));
+        let _ = crate::canvas::Pipelines::new(
+            &gpu.device,
+            crate::canvas::Abilities::of(&gpu),
+            Some(next.cache.clone()),
+            None,
+        );
         next.save();
         assert!(read(&after_update).is_some(), "one opened since is");
         std::fs::write(dir.join("unrelated.txt"), b"kept").unwrap();
@@ -375,7 +391,12 @@ mod tests {
 
     /// The canvases' pipelines made with `kept`'s cache.
     fn made_with(gpu: &crate::Gpu, kept: &Kept) {
-        let _ = crate::canvas::Pipelines::new(&gpu.device, crate::canvas::Abilities::of(gpu), Some(kept.cache.clone()));
+        let _ = crate::canvas::Pipelines::new(
+            &gpu.device,
+            crate::canvas::Abilities::of(gpu),
+            Some(kept.cache.clone()),
+            None,
+        );
         kept.made();
     }
 

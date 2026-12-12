@@ -1,5 +1,5 @@
 //! Whether a GPU's smudge windows hold what a smudge puts through them (see `smudge.rs`): checked
-//! once on each OpenGL (ES) device, before the canvases' pipelines are made.
+//! once on each OpenGL (ES) device, as the canvases' pipelines are made.
 //!
 //! A moto g56's PowerVR B-Series BXM-8-256 on OpenGL ES smudged nothing: every stroke of the
 //! smudge tool left its layer as it was, with no error from the driver and frames cheaper than
@@ -16,8 +16,20 @@
 //!    ([`WindowBack`]);
 //!
 //! twice over, each window in a submission of its own, the second starting from what the first put
-//! back. The buffer and the layer are then read: each should hold the layer's paint moved two
-//! steps. Where they do, windows go as before. Where they don't, a window is tried alone, its
+//! back. The buffer and the layer are then read, in one wait: each should hold the layer's paint
+//! moved two steps. Where they do, windows go as before.
+//!
+//! It is made on the way to the first canvas, so it is kept small, and mostly out of the way: its
+//! run is sent to the GPU before the canvases' pipelines are made, and read after (the pipelines
+//! made for compute passes, and those let go for the fragment passes where it found the windows
+//! wrong). The layer's picture is drawn by the canvases' pipeline for drawing windows back, which
+//! the check makes for them (they take it: see [`WindowsBegun::window_back`]), and both compute
+//! passes are one pipeline's, the only one the check makes of its own where nothing comes out
+//! wrong.
+//!
+//! Where something does, the picture is drawn by a pass of the check's own, and the two windows
+//! tried again (a draw back gone wrong would have taken the picture with it). Then a window is
+//! tried alone, its
 //! buffer read before anything goes back: a buffer that is wrong (the copy in or the passes) leaves
 //! the device without compute passes, its canvases' pipelines made as an old GPU's are, so that
 //! smudges, wet paint and strokes laid by their rule go through the fragment passes
@@ -29,14 +41,14 @@
 //! says, or the canvas wouldn't be made at all.
 
 use std::num::NonZeroU64;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use procraft_engine::geom::IRect;
 
 use super::smudge::{WindowBack, in_buffer, in_window, row_bytes, window_buffer};
-use super::{LAYER_FORMAT, UniformData, copy_at, extent, read_texture, render_pass, smudge_params};
+use super::{LAYER_FORMAT, UniformData, copy_at, extent, render_pass, smudge_params};
 use crate::{Gpu, GpuError};
 
 /// How a device's smudge windows go, as its check found (see the module's note).
@@ -152,18 +164,44 @@ pub(crate) struct WindowCheck {
     found: OnceLock<Windows>,
     /// A test's fault (see [`WindowFault`]).
     fault: AtomicU8,
+    /// The canvases' pipeline for drawing windows back, as the device's check made it (none where
+    /// it couldn't be made), left for the canvases' pipelines to take (see
+    /// [`Gpu::window_back_made`]): made once, not twice.
+    back: Mutex<Option<Option<WindowBack>>>,
 }
 
 impl Gpu {
     /// How this device's smudge windows go (see the module's note): checked the first time it is
     /// asked (as the canvases' pipelines are made), once a run, on OpenGL (ES) with compute passes
-    /// (109 ms on an RTX 5060's OpenGL in a debug build, 59 ms made again); taken as sound
-    /// elsewhere, unless a test has made a fault there.
+    /// (16 to 17 ms in a release build on an RTX 5060, 11 made again); taken as sound elsewhere,
+    /// unless a test has made a fault there.
     pub(crate) fn windows(&self) -> Windows {
-        *self.windows.found.get_or_init(|| {
-            let checks = self.computes() && (self.is_gl() || self.window_fault() != WindowFault::None);
-            if checks { checked(self).0 } else { Windows::Sound }
-        })
+        if let Some(found) = self.windows.found.get() {
+            return *found;
+        }
+        let found = match self.begin_window_check() {
+            // (the pipeline it made for drawing windows back left for the canvases' pipelines)
+            Some(begun) => ended(self, begun, true).0,
+            None => Windows::Sound,
+        };
+        *self.windows.found.get_or_init(|| found)
+    }
+
+    /// Begins this device's check, where one is made and it hasn't come to anything yet: its first
+    /// run sent to the GPU, to be read once the canvases' pipelines are made (see
+    /// [`Gpu::end_window_check`]), so that the GPU works through it meanwhile and the wait for it
+    /// is not on the way to the first canvas.
+    pub(crate) fn begin_window_check(&self) -> Option<WindowsBegun> {
+        let checks = self.computes() && (self.is_gl() || self.window_fault() != WindowFault::None);
+        (checks && self.windows.found.get().is_none()).then(|| begun(self))
+    }
+
+    /// Ends this device's check begun by [`Gpu::begin_window_check`], its canvases' pipelines
+    /// made meanwhile (they took the pipeline it made for drawing windows back: see
+    /// [`WindowsBegun::window_back`]): what it found, kept and said in the log.
+    pub(crate) fn end_window_check(&self, begun: WindowsBegun) -> Windows {
+        let (found, _) = ended(self, begun, false);
+        *self.windows.found.get_or_init(|| found)
     }
 
     /// Whether smudge windows go back into their textures drawn on this device, unless a canvas
@@ -176,7 +214,13 @@ impl Gpu {
     /// that, and the step found wrong. For tests.
     #[doc(hidden)]
     pub fn check_windows(&self) -> (Windows, WindowStep) {
-        checked(self)
+        ended(self, begun(self), false)
+    }
+
+    /// The pipeline drawing smudge windows back that the device's check made (`Some(None)` where
+    /// it couldn't be made), taken for its canvases' pipelines: none where no check made one.
+    pub(crate) fn window_back_made(&self) -> Option<Option<WindowBack>> {
+        self.windows.back.lock().ok().and_then(|mut left| left.take())
     }
 
     /// What the check found on this device, if it has been made (or settled). For tests.
@@ -219,17 +263,20 @@ const GROUND: [u8; 4] = [9, 99, 199, 255];
 /// passes' unpacking and packing.
 const NEAR: u8 = 2;
 
-/// The check's passes. `fs_first` draws the layer, each pixel a colour of its own (see [`first`]);
-/// the compute passes move the paint in the window's box a pixel to the right, as a smudge's do:
-/// `cs_pick` takes into what the brush carries, for each pixel of the box, the pixel on its left,
-/// and `cs_lay` lays that where the selection lets it (all of it, here), each read and write held
-/// to its buffer's length as the smudge's are.
+/// The check's passes. `fs_first` draws the layer, each pixel a colour of its own (see [`first`]),
+/// where the canvases' own pass for drawing windows back doesn't draw it (see [`Picture`]);
+/// `cs_step` moves the paint in the window's box a pixel to the right, in two passes as a smudge's
+/// do: the first (`lays` 0) takes into what the brush carries, for each pixel of the box, the pixel
+/// on its left, and the next lays that where the selection lets it (all of it, here), each read
+/// and write held to its buffer's length as the smudge's are. One pipeline does both, so that the
+/// check makes no more than one of its own where it finds nothing wrong.
 pub(crate) const CHECK: &str = r"
 struct Step {
-    // the window's first pixel in the layer, its words a row, and its rows
+    // the window's first pixel in the layer, and its words a row
     origin: vec2<i32>,
     stride: u32,
-    rows: u32,
+    // whether the pass lays what the last one took (else it takes it)
+    lays: u32,
     // the box the passes move paint in: its first pixel, and the one past its last
     bbox: vec4<i32>,
 }
@@ -256,33 +303,23 @@ fn selected_at(p: vec2<i32>) -> f32 {
     return textureLoad(selected, clamp(p, vec2<i32>(0), last), 0).r;
 }
 
-fn box_side() -> vec2<u32> {
-    return vec2<u32>(max(st.bbox.zw - st.bbox.xy, vec2<i32>(0)));
-}
-
 @compute @workgroup_size(8, 8)
-fn cs_pick(@builtin(global_invocation_id) id: vec3<u32>) {
-    let side = box_side();
-    if (id.x >= side.x || id.y >= side.y) {
-        return;
-    }
-    let k = id.y * side.x + id.x;
-    if (k >= arrayLength(&carry)) {
-        return;
-    }
-    carry[k] = work_at(st.bbox.xy + vec2<i32>(id.xy) - vec2<i32>(1, 0));
-}
-
-@compute @workgroup_size(8, 8)
-fn cs_lay(@builtin(global_invocation_id) id: vec3<u32>) {
-    let side = box_side();
+fn cs_step(@builtin(global_invocation_id) id: vec3<u32>) {
+    let side = vec2<u32>(max(st.bbox.zw - st.bbox.xy, vec2<i32>(0)));
     if (id.x >= side.x || id.y >= side.y) {
         return;
     }
     let p = st.bbox.xy + vec2<i32>(id.xy);
     let k = id.y * side.x + id.x;
+    if (k >= arrayLength(&carry)) {
+        return;
+    }
+    if (st.lays == 0u) {
+        carry[k] = work_at(p - vec2<i32>(1, 0));
+        return;
+    }
     let i = window_index(p);
-    if (k >= arrayLength(&carry) || i >= arrayLength(&work) || selected_at(p) < 0.5) {
+    if (i >= arrayLength(&work) || selected_at(p) < 0.5) {
         return;
     }
     work[i] = pack4x8unorm(carry[k]);
@@ -307,7 +344,7 @@ fn fs_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 struct StepUniform {
     origin: [i32; 2],
     stride: u32,
-    rows: u32,
+    lays: u32,
     bbox: [i32; 4],
 }
 
@@ -375,28 +412,92 @@ enum Back {
     Left,
 }
 
+/// How a run of the check draws its layer's picture before its windows (see [`first`]).
+#[derive(Clone, Copy)]
+enum Picture<'a> {
+    /// By the canvases' own pass that draws windows back, from a buffer holding it: no pipeline of
+    /// the check's own.
+    Back(&'a WindowBack),
+    /// By a pass of the check's own (`fs_first`): where windows can't be drawn back, and once
+    /// something has come out wrong, so that a draw back gone wrong doesn't take the picture with it.
+    First(&'a wgpu::RenderPipeline),
+}
+
 /// What a run of the check read back: the window's buffer, and the layer.
 struct Read {
     words: Vec<u32>,
     layer: Vec<[u8; 4]>,
 }
 
-/// What the check's runs are made with: its passes' pipelines, and the canvases' own for drawing
-/// a window back (none where the GPU can't make it: its canvases copy windows back then).
+/// What the check's runs are made with: its module, its passes' pipeline and what it is given,
+/// and the canvases' own for drawing a window back (none where the GPU can't make it: its canvases
+/// copy windows back then), left for the canvases' pipelines after (see [`Gpu::window_back_made`]).
 struct Made {
-    first: wgpu::RenderPipeline,
+    module: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
-    pick: wgpu::ComputePipeline,
-    lay: wgpu::ComputePipeline,
+    step: wgpu::ComputePipeline,
     back: Option<WindowBack>,
+    /// How long that took to make, ms: not the check's own cost, as the canvases would make it.
+    back_ms: f64,
 }
 
-/// What the check found on this GPU, and the step it found wrong, said in the log with what it
-/// took; a check that can't be made leaves the device without compute passes.
-fn checked(gpu: &Gpu) -> (Windows, WindowStep) {
+/// A device's check begun (see [`Gpu::begin_window_check`]): its first run sent, or why it
+/// couldn't be.
+pub(crate) struct WindowsBegun {
+    sent: Result<(Made, Sent), String>,
+    /// How long beginning it took, ms.
+    ms: f64,
+}
+
+impl WindowsBegun {
+    /// The pipeline the check made for drawing windows back, for the canvases' pipelines (`Some(None)`
+    /// where it couldn't be made): none where the check made nothing.
+    pub(crate) fn window_back(&self) -> Option<Option<WindowBack>> {
+        self.sent.as_ref().ok().map(|(made, _)| made.back.clone())
+    }
+}
+
+/// The check begun on `gpu`, on any backend: made, and its first run sent (see [`tried`]).
+fn begun(gpu: &Gpu) -> WindowsBegun {
     let started = Instant::now();
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tried(gpu)));
-    let ms = started.elapsed().as_secs_f64() * 1e3;
+    let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if gpu.window_fault() == WindowFault::CheckFails {
+            return Err(GpuError::Failed("a test's fault".to_owned()));
+        }
+        let made = made(gpu)?;
+        let sent = sent_first(gpu, &made)?;
+        Ok((made, sent))
+    }));
+    let sent = match sent {
+        Ok(Ok(sent)) => Ok(sent),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(panic) => Err(format!("it panicked: {}", crate::panic_message(panic.as_ref()))),
+    };
+    WindowsBegun { sent, ms: started.elapsed().as_secs_f64() * 1e3 }
+}
+
+/// What the check begun on `gpu` found, and the step it found wrong, said in the log with what it
+/// took (beginning and ending it, not what was done between); a check that can't be made leaves
+/// the device without compute passes. Where `keep`, the pipeline it made for drawing windows back
+/// is left for the device's canvases' pipelines.
+fn ended(gpu: &Gpu, begun: WindowsBegun, keep: bool) -> (Windows, WindowStep) {
+    let started = Instant::now();
+    let mut back_ms = 0.0;
+    let found = begun.sent.and_then(|(made, sent)| {
+        back_ms = made.back_ms;
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sent.read(gpu).and_then(|first| tried(gpu, &made, first))
+        }));
+        if keep && let Ok(mut left) = gpu.windows.back.lock() {
+            *left = Some(made.back);
+        }
+        match found {
+            Ok(Ok(found)) => Ok(found),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(panic) => Err(format!("it panicked: {}", crate::panic_message(panic.as_ref()))),
+        }
+    });
+    let ms = begun.ms + started.elapsed().as_secs_f64() * 1e3;
     let unmade = |why: &str| {
         log::warn!(
             "smudge windows couldn't be checked on this GPU: {why}: strokes, smudges and wet paint are laid in \
@@ -405,14 +506,15 @@ fn checked(gpu: &Gpu) -> (Windows, WindowStep) {
         (Windows::Unsound, WindowStep::Unmade)
     };
     match found {
-        Ok(Ok(Found { windows: Windows::Sound, drawn, .. })) => {
+        Ok(Found { windows: Windows::Sound, drawn, .. }) => {
             let back = if drawn { "drawn back" } else { "copied back" };
             log::info!(
-                "smudge windows hold on this GPU, copied in, worked on by compute passes and {back} (checked in {ms:.1} ms)"
+                "smudge windows hold on this GPU, copied in, worked on by compute passes and {back} (checked in {ms:.1} ms, \
+                 {back_ms:.1} of them making the canvases' pipeline that draws them back)"
             );
             (Windows::Sound, WindowStep::None)
         }
-        Ok(Ok(Found { windows, step, counts, .. })) => {
+        Ok(Found { windows, step, counts, .. }) => {
             let then = match windows {
                 Windows::CopiedBack => "copied back they come out right, so smudge windows are copied back",
                 _ => "strokes, smudges and wet paint are laid in fragment passes",
@@ -423,8 +525,7 @@ fn checked(gpu: &Gpu) -> (Windows, WindowStep) {
             );
             (windows, step)
         }
-        Ok(Err(e)) => unmade(&e.to_string()),
-        Err(panic) => unmade(&format!("it panicked: {}", crate::panic_message(panic.as_ref()))),
+        Err(why) => unmade(&why),
     }
 }
 
@@ -437,27 +538,42 @@ struct Found {
     counts: String,
 }
 
-/// The check (see the module's note).
-fn tried(gpu: &Gpu) -> Result<Found, GpuError> {
+/// The check's first run, sent: two windows, one after the other, as the canvases put them back,
+/// the layer's picture drawn by their own pass where there is one (no pipeline made for it).
+fn sent_first(gpu: &Gpu, made: &Made) -> Result<Sent, GpuError> {
     let fault = gpu.window_fault();
-    if fault == WindowFault::CheckFails {
-        return Err(GpuError::Failed("a test's fault".to_owned()));
+    match &made.back {
+        Some(back) => sent(gpu, made, Picture::Back(back), 2, Back::Drawn, fault),
+        None => {
+            let own = first_pass(gpu, &made.module)?;
+            sent(gpu, made, Picture::First(&own), 2, Back::Copied, fault)
+        }
     }
-    let made = made(gpu)?;
+}
+
+/// The check (see the module's note), from what its first run read back (see [`sent_first`]).
+fn tried(gpu: &Gpu, made: &Made, first_run: Read) -> Result<Found, GpuError> {
+    let fault = gpu.window_fault();
     let (start, once, twice) = (first(), stepped(&first()), stepped(&stepped(&first())));
-    // two windows, one after the other, as the canvases put them back
+    let right = |read: &Read| (window_like(&read.words, &twice), layer_like(&read.layer, &twice));
     let drawn = made.back.is_some();
-    let both = run(gpu, &made, 2, if drawn { Back::Drawn } else { Back::Copied }, fault)?;
-    let (buffer_right, layer_right) = (window_like(&both.words, &twice), layer_like(&both.layer, &twice));
+    let back = if drawn { Back::Drawn } else { Back::Copied };
+    let (buffer_right, layer_right) = right(&first_run);
+    if buffer_right == WINDOW_PIXELS && layer_right == LAYER_PIXELS {
+        return Ok(Found { windows: Windows::Sound, step: WindowStep::None, drawn, counts: String::new() });
+    }
+    // something came out wrong: from here on the picture is drawn by the check's own pass, and the
+    // two windows tried again so
+    let own = first_pass(gpu, &made.module)?;
+    let picture = Picture::First(&own);
+    let both = if drawn { run(gpu, made, picture, 2, back, fault)? } else { first_run };
+    let (buffer_right, layer_right) = right(&both);
     let counts = format!(
         "after two windows {buffer_right} of {WINDOW_PIXELS} pixels right in the buffer, {layer_right} of \
          {LAYER_PIXELS} in the layer"
     );
-    if buffer_right == WINDOW_PIXELS && layer_right == LAYER_PIXELS {
-        return Ok(Found { windows: Windows::Sound, step: WindowStep::None, drawn, counts });
-    }
     // one window alone, its buffer as the passes left it
-    let alone = run(gpu, &made, 1, Back::Left, fault)?;
+    let alone = run(gpu, made, picture, 1, Back::Left, fault)?;
     let right = window_like(&alone.words, &once);
     let counts = format!("{counts}; after one, {right} of {WINDOW_PIXELS} in the buffer");
     if right != WINDOW_PIXELS {
@@ -484,7 +600,7 @@ fn tried(gpu: &Gpu) -> Result<Found, GpuError> {
     if !drawn {
         return Ok(Found { windows: Windows::Unsound, step, drawn, counts });
     }
-    let copied = run(gpu, &made, 2, Back::Copied, fault)?;
+    let copied = run(gpu, made, picture, 2, Back::Copied, fault)?;
     let (buffer_right, layer_right) = (window_like(&copied.words, &twice), layer_like(&copied.layer, &twice));
     let counts = format!("{counts}; copied back, {buffer_right} in the buffer and {layer_right} in the layer");
     let windows = if buffer_right == WINDOW_PIXELS && layer_right == LAYER_PIXELS {
@@ -495,8 +611,8 @@ fn tried(gpu: &Gpu) -> Result<Found, GpuError> {
     Ok(Found { windows, step, drawn, counts })
 }
 
-/// The check's pipelines (see [`Made`]); an error where the device finds one wrong or its driver
-/// can't make it.
+/// What the check's runs are made with (see [`Made`]); an error where the device finds the passes'
+/// pipeline wrong or its driver can't make it.
 fn made(gpu: &Gpu) -> Result<Made, GpuError> {
     let device = &gpu.device;
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -547,20 +663,36 @@ fn made(gpu: &Gpu) -> Result<Made, GpuError> {
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
-    let pass = |entry| {
-        crate::compute_pipeline(
-            device,
-            &wgpu::ComputePipelineDescriptor {
-                label: Some("smudge window check"),
-                layout: Some(&passes),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            },
-        )
-    };
-    let (pick, lay) = (pass("cs_pick"), pass("cs_lay"));
+    let step = crate::compute_pipeline(
+        device,
+        &wgpu::ComputePipelineDescriptor {
+            label: Some("smudge window check"),
+            layout: Some(&passes),
+            module: &module,
+            entry_point: Some("cs_step"),
+            compilation_options: Default::default(),
+            cache: None,
+        },
+    );
+    let internal = pollster::block_on(internal.pop());
+    let invalid = pollster::block_on(invalid.pop());
+    if let Some(e) = internal.or(invalid) {
+        return Err(GpuError::Failed(e.to_string()));
+    }
+    // (in its own error scope: none where it can't be made, as the canvases find it; made as theirs
+    // is, from what an earlier run kept, as they take it after)
+    let kept = gpu.kept.get().and_then(Option::as_ref).map(|k| k.cache.clone());
+    let started = Instant::now();
+    let back = WindowBack::new(device, kept.as_ref());
+    let back_ms = started.elapsed().as_secs_f64() * 1e3;
+    Ok(Made { module, layout, step, back, back_ms })
+}
+
+/// The check's own pass drawing the layer's picture (see [`Picture::First`]).
+fn first_pass(gpu: &Gpu, module: &wgpu::ShaderModule) -> Result<wgpu::RenderPipeline, GpuError> {
+    let device = &gpu.device;
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let plain = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("smudge window check"),
         bind_group_layouts: &[],
@@ -572,13 +704,13 @@ fn made(gpu: &Gpu) -> Result<Made, GpuError> {
             label: Some("smudge window check"),
             layout: Some(&plain),
             vertex: wgpu::VertexState {
-                module: &module,
+                module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &module,
+                module,
                 entry_point: Some("fs_first"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -596,12 +728,10 @@ fn made(gpu: &Gpu) -> Result<Made, GpuError> {
     );
     let internal = pollster::block_on(internal.pop());
     let invalid = pollster::block_on(invalid.pop());
-    if let Some(e) = internal.or(invalid) {
-        return Err(GpuError::Failed(e.to_string()));
+    match internal.or(invalid) {
+        Some(e) => Err(GpuError::Failed(e.to_string())),
+        None => Ok(first),
     }
-    // (in its own error scope: none where it can't be made, as the canvases find it)
-    let back = WindowBack::new(device, None);
-    Ok(Made { first, layout, pick, lay, back })
 }
 
 /// A texture as the canvas makes a layer's (see `texture` in canvas.rs).
@@ -623,11 +753,66 @@ fn layer_texture(gpu: &Gpu, label: &str) -> wgpu::Texture {
     })
 }
 
-/// A run of the check: a layer drawn, then `windows` windows over it one after the other, each
-/// copied in, worked on and put back as `back` says, in a submission of its own (the first with
-/// the layer's drawing); then the window's buffer and the layer read back. `fault` makes a step go
-/// wrong, as a test asks.
-fn run(gpu: &Gpu, made: &Made, windows: u32, back: Back, fault: WindowFault) -> Result<Read, GpuError> {
+/// A run of the check (see [`sent`]), read back.
+fn run(
+    gpu: &Gpu,
+    made: &Made,
+    picture: Picture<'_>,
+    windows: u32,
+    back: Back,
+    fault: WindowFault,
+) -> Result<Read, GpuError> {
+    sent(gpu, made, picture, windows, back, fault)?.read(gpu)
+}
+
+/// A run of the check sent, its readback on its way.
+struct Sent {
+    read: wgpu::Buffer,
+    mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    /// The window's bytes, at the start; and where the layer's rows start, and their bytes apart.
+    bytes: u64,
+    layer_at: u64,
+    layer_row: u64,
+}
+
+impl Sent {
+    /// What the run read back, waited for.
+    fn read(self, gpu: &Gpu) -> Result<Read, GpuError> {
+        let Sent { read, mapped, bytes, layer_at, layer_row } = self;
+        crate::poll(&gpu.device, wgpu::PollType::wait_indefinitely())?;
+        match mapped.try_recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(GpuError::Readback(e.to_string())),
+            Err(e) => return Err(GpuError::Readback(e.to_string())),
+        }
+        let (words, pixels) = {
+            let mapped = read.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(e.to_string()))?;
+            let (buffer, layer) = mapped.split_at(usize::try_from(layer_at).unwrap_or(0).min(mapped.len()));
+            let words = buffer.get(..usize::try_from(bytes).unwrap_or(0)).unwrap_or_default();
+            let words = words.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+            let pixels = layer
+                .chunks(usize::try_from(layer_row).unwrap_or(1).max(1))
+                .flat_map(|r| r.get(..LAYER.0 as usize * 4).unwrap_or_default().as_chunks::<4>().0.to_vec())
+                .collect();
+            (words, pixels)
+        };
+        read.unmap();
+        Ok(Read { words, layer: pixels })
+    }
+}
+
+/// A run of the check: a layer drawn (by `picture`), then `windows` windows over it one after the
+/// other, each copied in, worked on and put back as `back` says, in a submission of its own (the
+/// first with the layer's drawing); then the window's buffer and the layer copied out, at once,
+/// for [`Sent::read`]. `fault` makes a step go wrong, as a test asks.
+fn sent(
+    gpu: &Gpu,
+    made: &Made,
+    picture: Picture<'_>,
+    windows: u32,
+    back: Back,
+    fault: WindowFault,
+) -> Result<Sent, GpuError> {
     let device = &gpu.device;
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -662,8 +847,8 @@ fn run(gpu: &Gpu, made: &Made, windows: u32, back: Back, fault: WindowFault) -> 
         &[255],
     );
     let selected = selected.create_view(&wgpu::TextureViewDescriptor::default());
-    // a slot for each window's passes, its last pass and its draw back
-    let uniforms = smudge_params(device, u64::from(windows) * 3);
+    // a slot for the picture's draw, and for each window's passes, its last pass and its draw back
+    let uniforms = smudge_params(device, 1 + u64::from(windows) * 4);
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("smudge window check"),
         layout: &made.layout,
@@ -698,20 +883,27 @@ fn run(gpu: &Gpu, made: &Made, windows: u32, back: Back, fault: WindowFault) -> 
     drop(render_pass(&mut setup, "smudge window check", &view, wgpu::LoadOp::Clear(ground)));
     gpu.queue.submit([setup.finish()]);
     let mut encoder_now = encoder();
-    keep(&mut encoder_now);
-    {
-        let mut pass = render_pass(&mut encoder_now, "smudge window check", &view, wgpu::LoadOp::Load);
-        pass.set_pipeline(&made.first);
-        pass.draw(0..3, 0..1);
-    }
-    let step = StepUniform {
-        origin: [REACH.x0, REACH.y0],
-        stride: row / 4,
-        rows: height,
-        bbox: [BOX.x0, BOX.y0, BOX.x1, BOX.y1],
-    };
-    let groups = (BOX.width().div_ceil(8), BOX.height().div_ceil(8));
     let mut params = UniformData::default();
+    keep(&mut encoder_now);
+    match picture {
+        Picture::First(first) => {
+            let mut pass = render_pass(&mut encoder_now, "smudge window check", &view, wgpu::LoadOp::Load);
+            pass.set_pipeline(first);
+            pass.draw(0..3, 0..1);
+        }
+        Picture::Back(drawn) => {
+            let words: Vec<u8> = first().into_iter().flatten().collect();
+            let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+            let picture = super::buffer_init(device, "smudge window check picture", &words, usage);
+            let whole = (&picture, 0, LAYER.0 * 4);
+            if !drawn.draw(gpu, &mut encoder_now, &mut params, &uniforms, whole, &layer, [0, 0], LAYER) {
+                return Err(GpuError::Failed("the layer can't be drawn into".to_owned()));
+            }
+        }
+    }
+    let step =
+        StepUniform { origin: [REACH.x0, REACH.y0], stride: row / 4, lays: 0, bbox: [BOX.x0, BOX.y0, BOX.x1, BOX.y1] };
+    let groups = (BOX.width().div_ceil(8), BOX.height().div_ceil(8));
     for _ in 0..windows {
         // 1. the layer into the window's buffer
         match (fault, &stale) {
@@ -724,7 +916,8 @@ fn run(gpu: &Gpu, made: &Made, windows: u32, back: Back, fault: WindowFault) -> 
             ),
         }
         // 2. the passes, the last laying nothing
-        let moves = params.push(&step);
+        let picks = params.push(&step);
+        let lays = params.push(&StepUniform { lays: 1, ..step });
         let nothing = params.push(&StepUniform { bbox: [0; 4], ..step });
         {
             let mut pass = encoder_now.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -732,10 +925,10 @@ fn run(gpu: &Gpu, made: &Made, windows: u32, back: Back, fault: WindowFault) -> 
                 timestamp_writes: None,
             });
             if fault != WindowFault::ComputeIdle {
-                pass.set_bind_group(0, &bind, &[moves]);
-                pass.set_pipeline(&made.pick);
+                pass.set_pipeline(&made.step);
+                pass.set_bind_group(0, &bind, &[picks]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
-                pass.set_pipeline(&made.lay);
+                pass.set_bind_group(0, &bind, &[lays]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
                 pass.set_bind_group(0, &bind, &[nothing]);
                 pass.dispatch_workgroups(1, 1, 1);
@@ -770,39 +963,41 @@ fn run(gpu: &Gpu, made: &Made, windows: u32, back: Back, fault: WindowFault) -> 
         let done = std::mem::replace(&mut encoder_now, encoder());
         gpu.queue.submit([done.finish()]);
     }
-    // the buffer, read through one the CPU can map
+    // the buffer and the layer, read at once through one the CPU can map
+    let layer_row = u64::from(LAYER.0 * 4).next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+    let layer_at = bytes.next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("smudge window check read"),
-        size: bytes,
+        size: layer_at + layer_row * u64::from(LAYER.1),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     encoder_now.copy_buffer_to_buffer(&work, 0, &read, 0, bytes);
+    gpu.copy_texture_to_buffer(
+        &mut encoder_now,
+        copy_at(&layer, 0, 0),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: layer_at,
+                bytes_per_row: u32::try_from(layer_row).ok(),
+                rows_per_image: Some(LAYER.1),
+            },
+        },
+        extent(LAYER.0, LAYER.1),
+    );
     gpu.queue.submit([encoder_now.finish()]);
     let internal = pollster::block_on(internal.pop());
     let invalid = pollster::block_on(invalid.pop());
     if let Some(e) = internal.or(invalid) {
         return Err(GpuError::Failed(e.to_string()));
     }
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, mapped) = std::sync::mpsc::channel();
     read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    crate::poll(device, wgpu::PollType::wait_indefinitely())?;
-    match rx.try_recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(GpuError::Readback(e.to_string())),
-        Err(e) => return Err(GpuError::Readback(e.to_string())),
-    }
-    let words = {
-        let mapped = read.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(e.to_string()))?;
-        mapped.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
-    };
-    read.unmap();
-    let pixels = read_texture(gpu, &layer, LAYER.0, LAYER.1)?;
-    Ok(Read { words, layer: pixels.as_chunks::<4>().0.to_vec() })
+    Ok(Sent { read, mapped, bytes, layer_at, layer_row })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,8 +1025,77 @@ mod tests {
         assert_eq!(gpu.errors(), 0);
         // (not kept by a check a test asks for; the device's own is made on OpenGL alone)
         assert_eq!(gpu.windows_found(), None);
+        assert!(gpu.windows.back.lock().is_ok_and(|left| left.is_none()));
         assert_eq!(gpu.windows(), Windows::Sound);
         assert_eq!(gpu.draws_windows_back(), gpu.is_gl());
+        // the pipeline the device's check made for drawing windows back is the canvases' own:
+        // taken by their pipelines, not made again
+        let left = gpu.windows.back.lock().is_ok_and(|left| matches!(*left, Some(Some(_))));
+        assert_eq!(left, gpu.is_gl());
+        let pipelines = gpu.canvas_pipelines();
+        assert!(gpu.window_back_made().is_none());
+        assert!(pipelines.compute.as_ref().is_some_and(|c| c.window_back.is_some()));
+        assert_eq!(gpu.errors(), 0);
+    }
+
+    /// What the check adds to the way to the first canvas, in a release build (a measurement, made
+    /// alone: `cargo test --release -p procraft-gpu --lib the_check_costs -- --ignored --nocapture`):
+    /// beginning it and ending it, the canvases' pipelines made between (the first time; a wait as
+    /// long after), less making the pipeline that draws windows back (the canvases' own, made for
+    /// them). The aim: within 10 ms the first time on a device, and 5 ms made again; not met yet on
+    /// OpenGL (an RTX 5060: 16.1 to 16.9 ms the first time, 11 to 18 made again; Vulkan 7.0 to
+    /// 9.5 and 2.8 to 3.0), as the check was (16.7 to 17.5 and 12 to 13 on OpenGL) made whole
+    /// before the pipelines, with three pipelines of its own and two waits.
+    #[test]
+    #[ignore = "a measurement, made in release"]
+    fn the_check_costs_a_few_milliseconds_in_release() {
+        if cfg!(debug_assertions) {
+            return eprintln!("skipped: a debug build");
+        }
+        let Ok(gpu) = Gpu::headless() else { return eprintln!("skipped: no GPU") };
+        if !gpu.computes() {
+            return eprintln!("skipped: no compute passes");
+        }
+        // (the pipelines made between check nothing themselves)
+        gpu.settle_windows(Windows::Sound);
+        let backend = gpu.adapter.get_info().backend;
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        let (mut added, mut whole, mut between) = (Vec::new(), Vec::new(), 0.0);
+        for i in 0..11 {
+            let t = Instant::now();
+            let begun = begun(&gpu);
+            let begin_ms = ms(t);
+            let back_ms = begun.sent.as_ref().map_or(0.0, |(made, _)| made.back_ms);
+            let t = Instant::now();
+            if i == 0 {
+                drop(gpu.canvas_pipelines());
+                between = ms(t);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            let t = Instant::now();
+            assert_eq!(ended(&gpu, begun, false), (Windows::Sound, WindowStep::None), "on {backend:?}");
+            whole.push(begin_ms + ms(t));
+            added.push(begin_ms + ms(t) - back_ms);
+        }
+        // and made whole at once, its wait in it
+        let t = Instant::now();
+        assert_eq!(gpu.check_windows(), (Windows::Sound, WindowStep::None));
+        let at_once = ms(t);
+        let first = added.first().copied().unwrap_or(0.0);
+        let mut again = added.split_off(1);
+        again.sort_by(f64::total_cmp);
+        let median = again.get(again.len() / 2).copied().unwrap_or(0.0);
+        eprintln!(
+            "COST on {backend:?}: {first:.2} ms added the first time ({:.2} with the window back; the pipelines \
+             between {between:.0} ms), {median:.2} made again (median of {}; {:.2} to {:.2}); {at_once:.2} made \
+             at once",
+            whole.first().copied().unwrap_or(0.0),
+            again.len(),
+            again.first().copied().unwrap_or(0.0),
+            again.last().copied().unwrap_or(0.0)
+        );
+        assert!(first < 10.0 && median < 5.0, "{first} ms, {median} ms");
         assert_eq!(gpu.errors(), 0);
     }
 
