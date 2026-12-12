@@ -68,6 +68,7 @@ import io.github.artcraftandroid.procraft.core.colourModelRingTurn
 import io.github.artcraftandroid.procraft.core.colourModelSquarePicture
 import io.github.artcraftandroid.procraft.core.colourModelSquareSide
 import io.github.artcraftandroid.procraft.ui.PcIcons
+import io.github.artcraftandroid.procraft.ui.hsvToRgb
 import io.github.artcraftandroid.procraft.ui.rgbToHsv
 import java.nio.ByteBuffer
 import kotlin.math.PI
@@ -163,6 +164,23 @@ fun rgbColour(rgb: Int): Color = Color(0xFF000000 or (rgb.toLong() and 0xFFFFFF)
 
 /** A colour as 0xRRGGBB, from the core's three channels (0..1). */
 fun rgbOf(c: List<Float>): Int = c.take(3).fold(0) { acc, v -> (acc shl 8) or (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt() }
+
+/** The brush colour for a kept one that can't be read: a saturated blue, as a first canvas has it. */
+const val FIRST_BRUSH_RGB = 0x0077FF
+
+/**
+ * The brush colour (0xRRGGBB) a canvas opens on, from the hue, saturation and brightness the app
+ * keeps it as (both interfaces' store); the first one for anything that isn't three numbers.
+ */
+fun openingRgb(kept: List<Float>): Int =
+    if (kept.size == 3 && kept.all { it.isFinite() }) hsvToRgb(kept[0], kept[1], kept[2]) else FIRST_BRUSH_RGB
+
+/**
+ * What of the brush colour [now] (0xRRGGBB) the app's store keeps, the canvas given or last kept
+ * with [given]: nothing while it is unchanged (a grey chosen in the full interface keeps the hue it
+ * was chosen on), else its hue, saturation and brightness.
+ */
+fun brushColourToKeep(now: Int, given: Int): List<Float>? = if (now == given) null else rgbToHsv(now).toList()
 
 /** Premultiplied RGBA bytes, [side] pixels square, as a picture. */
 fun rgbaPicture(bytes: ByteArray, side: Int): ImageBitmap? {

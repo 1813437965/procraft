@@ -405,9 +405,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * The brush colour, the masks' and the second colour, kept by the shared core in their file as
      * each changes, so the next start finds them however this run ends (a force-stop or a kill runs
-     * no onStop).
+     * no onStop). One store with the phone interface's: a switch between them keeps the colours.
      */
-    private val keptColours = io.github.artcraftandroid.procraft.core.KeptColours.open(File(app.filesDir, "colour").path)
+    private val keptColours = io.github.artcraftandroid.procraft.core.KeptColours.shared(File(app.filesDir, "colour").path)
 
     init {
         // the colours earlier versions kept in the preferences (as the app went into the background), once

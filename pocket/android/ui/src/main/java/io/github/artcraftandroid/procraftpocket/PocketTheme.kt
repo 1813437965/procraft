@@ -269,13 +269,22 @@ fun Typography.withoutLetterSpacing(): Typography {
     )
 }
 
+/**
+ * The file of the settings Pocket shares with the app's full interface, the full one's own: one
+ * store both read, so a switch between the two keeps them (the light interface), each under the
+ * full interface's name for it.
+ */
+const val SHARED_PREFS_FILE = "interface"
+
 /** Pocket's own settings, kept by the system: the light interface (off: dark) and the like. */
 class PocketPrefs(context: Context) {
     private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private val shared = context.getSharedPreferences(SHARED_PREFS_FILE, Context.MODE_PRIVATE)
 
+    /** Shared with the full interface ([SHARED_PREFS_FILE]); what Pocket kept alone before, until set there. */
     var lightInterface: Boolean
-        get() = prefs.getBoolean(LIGHT_INTERFACE, false)
-        set(on) = prefs.edit().putBoolean(LIGHT_INTERFACE, on).apply()
+        get() = shared.getBoolean(LIGHT_INTERFACE, prefs.getBoolean(LIGHT_INTERFACE, false))
+        set(on) = shared.edit().putBoolean(LIGHT_INTERFACE, on).apply()
 
     var pressureSlider: Boolean
         get() = prefs.getBoolean(PRESSURE_SLIDER, true)

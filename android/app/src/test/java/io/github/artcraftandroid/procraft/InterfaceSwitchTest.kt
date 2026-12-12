@@ -68,4 +68,23 @@ class InterfaceSwitchTest {
         assertEquals(Intent.ACTION_SEND, j.action)
         assertEquals(file, androidx.core.content.IntentCompat.getParcelableExtra(j, Intent.EXTRA_STREAM, Uri::class.java))
     }
+
+    @Test
+    fun the_light_interface_is_one_setting_for_both_interfaces() {
+        // the full interface's own preferences file and name for it
+        val full = context.getSharedPreferences("interface", android.content.Context.MODE_PRIVATE)
+        val pocketOwn = context.getSharedPreferences("pocket_interface", android.content.Context.MODE_PRIVATE)
+        full.edit().clear().commit()
+        pocketOwn.edit().clear().commit()
+        assertEquals("interface", io.github.artcraftandroid.procraftpocket.SHARED_PREFS_FILE)
+        // what the phone interface kept alone before holds until set in the shared file
+        pocketOwn.edit().putBoolean("light_interface", true).commit()
+        assertTrue(io.github.artcraftandroid.procraftpocket.PocketPrefs(context).lightInterface)
+        // set on the full interface: the phone's reads it
+        full.edit().putBoolean("light_interface", false).commit()
+        assertFalse(io.github.artcraftandroid.procraftpocket.PocketPrefs(context).lightInterface)
+        // set on the phone's: the full one's file holds it
+        io.github.artcraftandroid.procraftpocket.PocketPrefs(context).lightInterface = true
+        assertTrue(full.getBoolean("light_interface", false))
+    }
 }

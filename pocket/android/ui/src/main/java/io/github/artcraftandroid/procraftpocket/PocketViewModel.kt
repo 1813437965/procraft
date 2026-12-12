@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.artcraftandroid.procraft.canvas.keptOfSecond
+import io.github.artcraftandroid.procraft.canvas.secondRgbOf
 import io.github.artcraftandroid.procraft.core.Interpolation
 import io.github.artcraftandroid.procraft.core.GuideSettings
 import io.github.artcraftandroid.procraft.core.AnimationSettings
@@ -159,8 +161,25 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     var viewTick by mutableIntStateOf(0)
         private set
 
-    /** The secondary colour (0xRRGGBB), the swatch beside the colour in use. */
-    var secondary by mutableIntStateOf(0xFFFFFF)
+    /**
+     * The brush colour, the masks' and the second colour: one store for the app, the full
+     * interface's too (the core's, in the app's `colour` file), so a switch between the two keeps
+     * them, and so does the next start. Each canvas opens on them; a change is kept as it is heard of.
+     */
+    private val keptColours = io.github.artcraftandroid.procraft.core.KeptColours.shared(File(app.filesDir, "colour").path)
+
+    /** The brush colour (0xRRGGBB) the open canvas was given, or last kept with: a change from it is kept. */
+    private var keptRgb = -1
+
+    private var secondaryState by mutableIntStateOf(secondRgbOf(keptColours.second()))
+
+    /** The secondary colour (0xRRGGBB), the swatch beside the colour in use; kept with the others. */
+    var secondary: Int
+        get() = secondaryState
+        set(v) {
+            secondaryState = v
+            keptColours.keepSecond(keptOfSecond(v))
+        }
 
     /** The new-canvas sheet is open over the gallery. */
     var newCanvasOpen by mutableStateOf(false)
@@ -499,6 +518,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun changed(lapse: Boolean = true) {
         revision++
+        session?.let(::keepColour)
         // a stroke's colour went into the history as it ended
         history = colourHistory.colours().map { it.toInt() }
         // a colour picked while text is edited went to its letters chosen
@@ -1685,6 +1705,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             made.first.setCloneHoldLock(true)
             made.first.useGradients(gradients)
             made.first.useColourHistory(colourHistory)
+            giveKeptColours(made.first)
             session = made.first
             guide = made.first.guide()
             reference.open(made.first)
@@ -1852,6 +1873,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
      * saved there or left without saving: its brushes kept, its memory let go.
      */
     private fun leaveCanvas(canvas: PocketScreen.Canvas, s: CanvasSession?, after: (() -> Unit)? = null) {
+        // a colour set without a change heard of yet, kept as the canvas goes
+        if (s != null) keepColour(s)
         val waitFor = released
         screen = backFrom(canvas) ?: PocketScreen.Gallery
         session = null
@@ -1888,6 +1911,24 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             after?.invoke()
         }
+    }
+
+    /** The canvas [s] opens on the colours kept for the app: the brush colour and the second. */
+    private fun giveKeptColours(s: CanvasSession) {
+        val rgb = openingRgb(keptColours.brush())
+        s.setColor(((rgb shr 16) and 0xFF) / 255f, ((rgb shr 8) and 0xFF) / 255f, (rgb and 0xFF) / 255f)
+        keptRgb = rgbOf(s.color())
+        val second = secondRgbOf(keptColours.second())
+        secondaryState = second
+        s.setSecondaryColor(((second shr 16) and 0xFF) / 255f, ((second shr 8) and 0xFF) / 255f, (second and 0xFF) / 255f)
+    }
+
+    /** The open canvas [s]'s brush colour kept for the app, if it changed from what it was given or last kept with. */
+    private fun keepColour(s: CanvasSession) {
+        val now = rgbOf(s.color())
+        val hsv = brushColourToKeep(now, keptRgb) ?: return
+        keptRgb = now
+        keptColours.keep(hsv, keptColours.mask())
     }
 
     /** The canvas's view let the session's window go. */
