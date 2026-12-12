@@ -7,7 +7,7 @@ plugins {
 }
 
 // ProCraft Pocket's phone interface: its screens and their view models, on the core (../core).
-// A library, so the Pocket app (../app) hosts it, and another app could host it too:
+// A library, so an app can host it (the app compiles its sources into both of its flavors):
 // nothing here may belong to one app (no app ID, launcher, version or signing).
 android {
     namespace = "io.github.artcraftandroid.procraftpocket"

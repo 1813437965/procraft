@@ -27,11 +27,12 @@ dependencyResolutionManagement {
 
 rootProject.name = "ProCraft"
 include(":app")
-// ProCraft Pocket, the phone app, all in ../pocket: the core as a library, the phone interface (a
-// library an app can host) and the thin app hosting it. Built only with -Pprocraft.pocket=true, so
-// the tablet app's builds (:app, which uses none of them) stay as they were.
+// ProCraft Pocket's phone interface, in ../pocket, as a library with the core as one under it, for
+// its own tests (the app compiles the interface's sources itself, and its pocket flavor is the
+// ProCraft Pocket download). Built only with -Pprocraft.pocket=true, so the app's builds stay as
+// they were.
 if (providers.gradleProperty("procraft.pocket").orNull == "true") {
-    for ((name, dir) in listOf("pocket-core" to "core", "pocket-ui" to "ui", "pocket-app" to "app")) {
+    for ((name, dir) in listOf("pocket-core" to "core", "pocket-ui" to "ui")) {
         include(":$name")
         project(":$name").projectDir = file("../pocket/android/$dir")
     }

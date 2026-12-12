@@ -1,4 +1,4 @@
-// What Pocket's modules (../core, ../app) share in their builds: the Rust core's tasks and the
+// What Pocket's modules (../core, ../ui) share in their builds: the Rust core's tasks and the
 // version code. Plain Java against the Gradle API, so building it needs nothing downloaded but JUnit
 // for its tests. The plugin `procraft.pocket.build` puts these classes on a build script's classpath.
 plugins {
