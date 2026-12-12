@@ -134,6 +134,21 @@ abstract class CargoNdkBuild : DefaultTask() {
     }
 }
 
+/** Copies the phone interface's own package (not the stand-ins it keeps for the app's classes) for the app to compile. */
+abstract class PocketSources : DefaultTask() {
+    @get:Inject abstract val files: FileSystemOperations
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val from: DirectoryProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            from(this@PocketSources.from) { include("io/github/artcraftandroid/procraftpocket/**") }
+            into(outputDir)
+        }
+    }
+}
+
 /** Generates the Kotlin bindings from the library cargo built (UniFFI library mode). */
 abstract class UniffiBindgen : DefaultTask() {
     @get:Inject abstract val execOperations: ExecOperations
@@ -189,9 +204,9 @@ android {
     }
     // the phone interface's screens (../pocket/android/ui), compiled here with the app rather than
     // as their module: that module compiles its own copies of the app's helpers and the core's
-    // bindings, which would be in the app twice
+    // bindings, which would be in the app twice. Its code comes in by its package (pocketSources
+    // below: not its stand-ins for the app's own classes), its resources as they are.
     sourceSets.getByName("main") {
-        java.srcDir("../../pocket/android/ui/src/main/java")
         res.srcDir("../../pocket/android/ui/src/main/res")
     }
 
@@ -259,6 +274,11 @@ androidComponents {
             workspaceDir.set(cargoWorkspaceDir.absolutePath)
             library.set(cargoBuild.flatMap { it.outputDir.file("${rustAbis.first()}/libprocraft_core.so") })
         }
+        val pocketSources = tasks.register<PocketSources>("pocketSources$name") {
+            description = "Copies the phone interface's sources"
+            from.set(rootProject.layout.projectDirectory.dir("../pocket/android/ui/src/main/java"))
+        }
+        variant.sources.java?.addGeneratedSourceDirectory(pocketSources, PocketSources::outputDir)
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdkBuild::outputDir)
         variant.sources.java?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::outputDir)
     }
