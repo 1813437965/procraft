@@ -41,6 +41,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/images/switch-interface.jpg" alt="Switching interfaces, step by step, on a phone. From Full to Pocket: 1, tap Actions (the wrench) in the top bar; 2, open the Prefs tab and tap Interface, the last row, which reads Full; 3, pick Pocket in the menu. From Pocket to Full: 1, tap the three dots at the top left, then the wrench; 2, open the Prefs tab and tap Interface, the last row, which reads Pocket; 3, pick Full in the menu" width="80%">
+</p>
+
+<p align="center">
   <a href="#painting">Painting</a> ·
   <a href="#layers-and-colour">Layers &amp; colour</a> ·
   <a href="#adjustments-and-transform">Adjustments &amp; transform</a> ·
