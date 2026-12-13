@@ -37,10 +37,6 @@
 </p>
 
 <p align="center">
-  <sub><b>Switching to Pocket UI.</b> ProCraft and ProCraft Pocket are one app with two interfaces: ProCraft opens on Full UI (for tablets), ProCraft Pocket on Pocket UI (for phones). From Full UI to Pocket UI: open an artwork, then Actions (the wrench) › Prefs › <b>Interface</b> › Pocket. The artwork you have open, your colours and your brush come along, and the app opens on the one you chose next time. The switch is in nightly 0.0.8-beta-nightly.20261212.2 and later; on Releases ProCraft Pocket is the <code>procraft-pocket-…-android-arm64.apk</code>.</sub>
-</p>
-
-<p align="center">
   <img src="docs/images/switch-interface.jpg" alt="Switching from Full UI to Pocket UI, step by step, on a phone: 1, tap Actions (the wrench) in the top bar; 2, open the Prefs tab and tap Interface, the last row, which reads Full; 3, pick Pocket in the menu" width="80%">
 </p>
 
