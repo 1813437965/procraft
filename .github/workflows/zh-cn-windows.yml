@@ -1,0 +1,52 @@
+name: Build ProCraft Simplified Chinese - Windows x64
+on:
+  push:
+    branches: [zh-cn-v0.0.8-beta]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: zh-cn-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/zh-cn-v0.0.8-beta'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      VERSION: 0.0.8-beta-zh-cn.1
+      ARCH: x64
+      DIST: ${{ github.workspace }}/dist
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.0'
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: zh-cn-windows-x64
+      - name: Install WiX v5
+        shell: bash
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          echo "$USERPROFILE/.dotnet/tools" >>"$GITHUB_PATH"
+          "$USERPROFILE/.dotnet/tools/wix" extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      - name: Compile and package Windows x64
+        shell: pwsh
+        run: ./packaging/windows/package.ps1
+      - name: Calculate checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content dist/SHA256SUMS.txt -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProCraft-0.0.8-beta-zh-cn.1-Windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
